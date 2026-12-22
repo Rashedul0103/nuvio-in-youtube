@@ -47,7 +47,7 @@ export function SetupGuideView({ config, onDownloadZip, downloading }: SetupGuid
           <div className="space-y-1">
             <h3 className="text-sm font-semibold">01. Download your customized patch repository</h3>
             <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Contains the Kotlin Morphe patch, isolated Android Media3 extension, Keystore encryption, light/dark themes, and CI workflow.
+              Contains the lightweight Kotlin Morphe patch, <span className="font-mono">HostUiBridge</span> (reuses YouTube’s player, CC/Gear buttons, icons & theme), Keystore encryption, built-in <span className="font-mono">org.json</span>, and CI workflow.
             </p>
           </div>
           <button

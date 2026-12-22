@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileCode2, FolderOpen } from 'lucide-react';
-import { generateMorpheRepoFiles } from '../lib/morpheRepoGenerator';
+import { estimateExtensionSize, generateMorpheRepoFiles } from '../lib/morpheRepoGenerator';
 import type { PatchConfig } from '../types/stremio';
 
 interface PatchCodeExplorerProps {
@@ -17,6 +17,7 @@ export function PatchCodeExplorer({
   downloading,
 }: PatchCodeExplorerProps) {
   const files = useMemo(() => generateMorpheRepoFiles(config), [config]);
+  const sizeEstimate = useMemo(() => estimateExtensionSize(config), [config]);
   const [selectedPath, setSelectedPath] = useState<string>(files[6]?.path ?? files[0].path);
   const [copied, setCopied] = useState(false);
 
@@ -93,7 +94,50 @@ export function PatchCodeExplorer({
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center gap-6 pt-1 text-xs text-neutral-700 dark:text-neutral-300">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 pt-1 text-xs text-neutral-700 dark:text-neutral-300">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.playerMode === 'native-host-reuse'}
+              onChange={(e) =>
+                onConfigChange({
+                  ...config,
+                  playerMode: e.target.checked ? 'native-host-reuse' : 'v1-standalone',
+                })
+              }
+              className="accent-[#FF0033] h-4 w-4"
+            />
+            <span>Reuse YouTube player (no Media3 AARs)</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.reuseHostOverlay}
+              onChange={(e) => onConfigChange({ ...config, reuseHostOverlay: e.target.checked })}
+              className="accent-[#FF0033] h-4 w-4"
+            />
+            <span>Reuse YT CC/Gear buttons & icons</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.useAndroidOrgJson}
+              onChange={(e) => onConfigChange({ ...config, useAndroidOrgJson: e.target.checked })}
+              className="accent-[#FF0033] h-4 w-4"
+            />
+            <span>Use built-in org.json (no Gson)</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={config.skipOfficialVideoIdLookups}
+              onChange={(e) =>
+                onConfigChange({ ...config, skipOfficialVideoIdLookups: e.target.checked })
+              }
+              className="accent-[#FF0033] h-4 w-4"
+            />
+            <span>Skip SponsorBlock/RYD on Stremio IDs</span>
+          </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -121,6 +165,41 @@ export function PatchCodeExplorer({
             />
             <span>Allow cleartext HTTP (local/debrid relays)</span>
           </label>
+        </div>
+
+        {/* Live Extension Size Footprint Strip */}
+        <div className="pt-3 border-t border-neutral-200 dark:border-white/10 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+              Estimated extension footprint inside YouTube:{' '}
+              <span className="font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {sizeEstimate.formattedTotal}
+              </span>
+            </span>
+            {Number(sizeEstimate.savedVsHeavyMb) > 0 && (
+              <span className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                Saves ~{sizeEstimate.savedVsHeavyMb} MB vs bundling Media3 + Gson + custom icons
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
+            {sizeEstimate.breakdown.map((item) => (
+              <div
+                key={item.label}
+                className="rounded-lg bg-white dark:bg-[#0F0F0F] border border-neutral-200 dark:border-white/10 px-2.5 py-2 space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-1 font-medium">
+                  <span className="truncate">{item.label}</span>
+                  <span className={`font-mono shrink-0 tabular-nums ${item.kb === 0 ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                    {item.kb >= 1024 ? `${(item.kb / 1024).toFixed(1)} MB` : `${item.kb} KB`}
+                  </span>
+                </div>
+                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-tight">
+                  {item.note}
+                </p>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 

@@ -17,6 +17,7 @@ import java.util.Set;
 public final class LibraryStore {
     private static final String PREF_NAME = "tubestream_library_v2";
     private static final String KEY_SAVED = "saved_items_json";
+    private static final String KEY_COLLECTIONS = "collections_json";
     private static final String KEY_WATCHED = "watched_episodes";
     private static final String KEY_PROGRESS = "continue_watching_json";
 
@@ -28,6 +29,13 @@ public final class LibraryStore {
         public String year;
         public String rating;
         public long savedAt;
+    }
+
+    public static final class CollectionItem {
+        public String id;
+        public String name;
+        public List<SavedItem> items = new ArrayList<>();
+        public long createdAt;
     }
 
     public static final class ProgressItem {
@@ -46,6 +54,7 @@ public final class LibraryStore {
     private final Gson gson = new Gson();
     private final Type savedMapType = new TypeToken<Map<String, SavedItem>>() {}.getType();
     private final Type progressMapType = new TypeToken<Map<String, ProgressItem>>() {}.getType();
+    private final Type collectionsListType = new TypeToken<List<CollectionItem>>() {}.getType();
 
     public LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -120,6 +129,51 @@ public final class LibraryStore {
         } catch (Throwable t) {
             return new HashMap<>();
         }
+    }
+
+    public synchronized List<CollectionItem> getCollections() {
+        try {
+            List<CollectionItem> list = gson.fromJson(prefs.getString(KEY_COLLECTIONS, "[]"), collectionsListType);
+            if (list == null) return new ArrayList<>();
+            list.sort(Comparator.comparingLong((CollectionItem c) -> c.createdAt).reversed());
+            return list;
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    public synchronized CollectionItem createCollection(String name) {
+        if (name == null || name.trim().isEmpty()) return null;
+        List<CollectionItem> list = getCollections();
+        CollectionItem col = new CollectionItem();
+        col.id = "col-" + System.currentTimeMillis();
+        col.name = name.trim();
+        col.createdAt = System.currentTimeMillis();
+        list.add(0, col);
+        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
+        return col;
+    }
+
+    public synchronized void deleteCollection(String colId) {
+        if (colId == null) return;
+        List<CollectionItem> list = getCollections();
+        list.removeIf(c -> colId.equals(c.id));
+        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
+    }
+
+    public synchronized void toggleInCollection(String colId, SavedItem item) {
+        if (colId == null || item == null || item.id == null) return;
+        List<CollectionItem> list = getCollections();
+        for (CollectionItem c : list) {
+            if (!colId.equals(c.id)) continue;
+            boolean removed = c.items.removeIf(s -> item.id.equals(s.id) && item.type.equals(s.type));
+            if (!removed) {
+                item.savedAt = System.currentTimeMillis();
+                c.items.add(0, item);
+            }
+            break;
+        }
+        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
     }
 
     private Map<String, ProgressItem> getProgressMap() {

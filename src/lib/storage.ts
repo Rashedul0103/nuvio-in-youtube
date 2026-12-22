@@ -1,4 +1,5 @@
 import type {
+  CollectionFolder,
   InstalledAddon,
   LibraryEntry,
   NuvioLayoutPrefs,
@@ -9,6 +10,7 @@ import type {
 const KEYS = {
   addons: 'tubestream_stremio_addons_v1',
   library: 'tubestream_stremio_library_v1',
+  collections: 'tubestream_stremio_collections_v1',
   progress: 'tubestream_stremio_progress_v1',
   watched: 'tubestream_stremio_watched_v1',
   config: 'tubestream_patch_config_v1',
@@ -22,6 +24,12 @@ export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   hideReleaseDates: false,
   heroTrailerAutoplay: false,
   heroStartWithSound: false,
+  hostTheme: 'youtube',
+  posterSize: 'normal',
+  hideWatched: false,
+  autoplayNext: true,
+  rememberProgress: true,
+  streamSort: 'quality',
 };
 
 export const DEFAULT_PATCH_CONFIG: PatchConfig = {
@@ -29,11 +37,14 @@ export const DEFAULT_PATCH_CONFIG: PatchConfig = {
   repoOwner: 'your-username',
   repoName: 'tubestream-morphe-patches',
   authorName: 'TubeStream',
-  placement: 'top-bar',
+  placement: 'logo-slot',
   allowCleartextHttp: false,
   requestTimeoutSec: 12,
   youtubeTargetVersion: '20.14.43',
   playerMode: 'v1-standalone',
+  reuseHostOverlay: true,
+  useAndroidOrgJson: true,
+  skipOfficialVideoIdLookups: true,
   syncYouTubeTheme: true,
   encryptManifestUrls: true,
 };
@@ -70,6 +81,14 @@ export function loadLibrary(): LibraryEntry[] {
 
 export function saveLibrary(entries: LibraryEntry[]): void {
   writeJson(KEYS.library, entries);
+}
+
+export function loadCollections(): CollectionFolder[] {
+  return readJson<CollectionFolder[]>(KEYS.collections, []);
+}
+
+export function saveCollections(collections: CollectionFolder[]): void {
+  writeJson(KEYS.collections, collections);
 }
 
 export function loadWatchProgress(): WatchProgressEntry[] {

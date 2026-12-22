@@ -137,6 +137,14 @@ export interface LibraryEntry {
   savedAt: number;
 }
 
+export interface CollectionFolder {
+  id: string;
+  name: string;
+  items: LibraryEntry[];
+  createdAt: number;
+  showOnHome?: boolean;
+}
+
 export interface WatchProgressEntry {
   /** Series or movie ID */
   metaId: string;
@@ -155,7 +163,10 @@ export interface WatchProgressEntry {
   lastStreamTitle?: string;
 }
 
-export type TabPlacementStrategy = 'top-bar' | 'you-menu' | 'bottom-slot';
+export type TabPlacementStrategy = 'logo-slot' | 'top-bar' | 'you-menu' | 'bottom-slot';
+
+export type HostYouTubeTheme = 'youtube' | 'amoled' | 'material-you' | 'catppuccin';
+export type StreamSortOrder = 'quality' | 'size' | 'addon';
 
 export interface NuvioLayoutPrefs {
   shelfRows: 1 | 2 | 3 | 4;
@@ -163,6 +174,12 @@ export interface NuvioLayoutPrefs {
   hideReleaseDates: boolean;
   heroTrailerAutoplay: boolean;
   heroStartWithSound: boolean;
+  hostTheme: HostYouTubeTheme;
+  posterSize: 'compact' | 'normal';
+  hideWatched: boolean;
+  autoplayNext: boolean;
+  rememberProgress: boolean;
+  streamSort: StreamSortOrder;
 }
 
 export interface PatchConfig {
@@ -174,7 +191,11 @@ export interface PatchConfig {
   allowCleartextHttp: boolean;
   requestTimeoutSec: number;
   youtubeTargetVersion: string;
-  playerMode: 'v1-standalone' | 'v2-hook-roadmap';
+  playerMode: 'native-host-reuse' | 'v1-standalone' | 'v2-hook-roadmap';
+  reuseHostOverlay: boolean;
+  useAndroidOrgJson: boolean;
+  skipOfficialVideoIdLookups: boolean;
   syncYouTubeTheme: boolean;
   encryptManifestUrls: boolean;
 }
+

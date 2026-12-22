@@ -1,23 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Bookmark,
   Check,
-  ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   EyeOff,
   Film,
+  Folder,
+  FolderPlus,
   Home,
-  Info,
   Library,
   Loader2,
+  Pencil,
   Play,
   Plus,
   Puzzle,
   Search,
-  SlidersHorizontal,
+  Settings,
   Trash2,
   Tv,
   User,
@@ -39,8 +41,9 @@ import {
   PUBLIC_SUGGESTED_ADDONS,
   redactManifestUrl,
 } from '../lib/stremioClient';
-import { loadNuvioLayout, saveNuvioLayout } from '../lib/storage';
+import { DEFAULT_NUVIO_LAYOUT, loadNuvioLayout, saveNuvioLayout } from '../lib/storage';
 import type {
+  CollectionFolder,
   InstalledAddon,
   LibraryEntry,
   NuvioLayoutPrefs,
@@ -60,6 +63,8 @@ interface MobilePreviewProps {
   onAddonsChange: (next: InstalledAddon[]) => void;
   library: LibraryEntry[];
   onLibraryChange: (next: LibraryEntry[]) => void;
+  collections: CollectionFolder[];
+  onCollectionsChange: (next: CollectionFolder[]) => void;
   progressList: WatchProgressEntry[];
   onProgressChange: (next: WatchProgressEntry[]) => void;
   watchedIds: Record<string, boolean>;
@@ -69,7 +74,71 @@ interface MobilePreviewProps {
 }
 
 type HostView = 'youtube-home' | 'youtube-you' | 'stremio';
-type StremioTab = 'home' | 'search' | 'library' | 'addons';
+type StremioTab = 'home' | 'search' | 'library' | 'settings';
+
+const PREVIEW_SHOWCASE_ITEMS: (StremioMetaPreview & { progressPct?: number; epLabel?: string })[] = [
+  {
+    id: 'preview-meridian',
+    type: 'series',
+    name: 'Meridian Nine',
+    poster: '/src/assets/images/nuvio_poster_meridian_1797927343761.jpg',
+    background: '/src/assets/images/nuvio_poster_meridian_1797927343761.jpg',
+    releaseInfo: '2026',
+    imdbRating: '8.7',
+    genres: ['Sci-Fi', 'Drama'],
+    description: 'Aboard an aging orbital station, a five-person crew intercepts an unscheduled descent signal above the Pacific.',
+    progressPct: 62,
+    epLabel: 'S1E4 · 19 min left',
+  },
+  {
+    id: 'preview-horizon',
+    type: 'movie',
+    name: 'Tidal Margin',
+    poster: '/src/assets/images/nuvio_poster_horizon_1797927344160.jpg',
+    background: '/src/assets/images/nuvio_poster_horizon_1797927344160.jpg',
+    releaseInfo: '2025',
+    imdbRating: '8.3',
+    genres: ['Sci-Fi', 'Mystery'],
+    description: 'When coastal tides stop retreating on a remote northern island, a marine surveyor uncovers a submerged beacon.',
+    progressPct: 38,
+    epLabel: '48 min left',
+  },
+  {
+    id: 'preview-nocturne',
+    type: 'movie',
+    name: 'Nocturne Alley',
+    poster: '/src/assets/images/nuvio_poster_nocturne_1797927342494.jpg',
+    background: '/src/assets/images/nuvio_poster_nocturne_1797927342494.jpg',
+    releaseInfo: '2025',
+    imdbRating: '8.1',
+    genres: ['Thriller', 'Noir'],
+    description: 'An insomniac archivist follows a century-old ledger through rain-soaked streets before dawn.',
+    progressPct: 81,
+    epLabel: '14 min left',
+  },
+  {
+    id: 'preview-atelier',
+    type: 'movie',
+    name: 'Ochre Caravan',
+    poster: '/src/assets/images/nuvio_poster_atelier_1797927342941.jpg',
+    background: '/src/assets/images/nuvio_poster_atelier_1797927342941.jpg',
+    releaseInfo: '2024',
+    imdbRating: '7.9',
+    genres: ['Adventure', 'History'],
+    description: 'Three supply trucks cross an uncharted plateau carrying the final film reels of a vanished expedition.',
+  },
+  {
+    id: 'preview-solstice',
+    type: 'series',
+    name: 'Fjord Solstice',
+    poster: '/src/assets/images/nuvio_poster_solstice_1797927343747.jpg',
+    background: '/src/assets/images/nuvio_poster_solstice_1797927343747.jpg',
+    releaseInfo: '2026',
+    imdbRating: '8.5',
+    genres: ['Drama', 'Mystery'],
+    description: 'During the quietest week of winter, a coastal hydrologist returns to her family cabin above the fjord.',
+  },
+];
 
 interface CatalogRowState {
   key: string;
@@ -95,7 +164,7 @@ function PosterImage({
   if (!src || failed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center p-2 text-center bg-neutral-200 dark:bg-[#212121] text-neutral-500 dark:text-neutral-400 ${
+        className={`flex flex-col items-center justify-center p-2 text-center bg-[var(--yt-surface)] text-[var(--yt-muted)] ${
           className ?? ''
         }`}
       >
@@ -111,7 +180,7 @@ function PosterImage({
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover bg-neutral-200 dark:bg-[#212121] ${className ?? ''}`}
+      className={`object-cover bg-[var(--yt-surface)] ${className ?? ''}`}
     />
   );
 }
@@ -121,25 +190,38 @@ export function MobilePreview({
   onAddonsChange,
   library,
   onLibraryChange,
+  collections,
+  onCollectionsChange,
   progressList,
   onProgressChange,
   watchedIds,
   onWatchedChange,
   patchConfig,
-  theme,
 }: MobilePreviewProps) {
   const [hostView, setHostView] = useState<HostView>('stremio');
   const [stremioTab, setStremioTab] = useState<StremioTab>('home');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // NuvioMobile-Enhanced home layout preferences
+  // Nuvio Collections state
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [creatingCollection, setCreatingCollection] = useState(false);
+  const [newCollectionName, setNewCollectionName] = useState('');
+  const [renamingCollection, setRenamingCollection] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const [showCollectionSheet, setShowCollectionSheet] = useState(false);
+  const [sheetCollectionName, setSheetCollectionName] = useState('');
+
+  // NuvioMobile-Enhanced home layout & settings preferences
   const [layoutPrefs, setLayoutPrefs] = useState<NuvioLayoutPrefs>(() => loadNuvioLayout());
-  const [showLayoutSheet, setShowLayoutSheet] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroMuted, setHeroMuted] = useState(() => !loadNuvioLayout().heroStartWithSound);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
 
-  // Filtering & catalogs
+  // Filtering, enhanced Discover & catalogs
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
   const [genreFilter, setGenreFilter] = useState<string>('All');
+  const [discoverSource, setDiscoverSource] = useState<string>('all');
+  const [discoverSort, setDiscoverSort] = useState<'featured' | 'rating' | 'year'>('featured');
   const [catalogRows, setCatalogRows] = useState<CatalogRowState[]>([]);
 
   // Search
@@ -284,15 +366,26 @@ export function MobilePreview({
     };
   }, [allCatalogs, typeFilter, genreFilter]);
 
-  // NuvioMobile-Enhanced behavior: auto-hide empty or still-loading catalog shelves
+  // NuvioMobile-Enhanced behavior: auto-hide empty/still-loading shelves and respect hideWatched
   const visibleCatalogRows = useMemo(
-    () => catalogRows.filter((r) => !r.loading && (r.items.length > 0 || Boolean(r.error))),
-    [catalogRows]
+    () =>
+      catalogRows
+        .filter((r) => !r.loading && (r.items.length > 0 || Boolean(r.error)))
+        .map((r) => ({
+          ...r,
+          items: layoutPrefs.hideWatched ? r.items.filter((it) => !watchedIds[it.id]) : r.items,
+        }))
+        .filter((r) => r.items.length > 0 || Boolean(r.error)),
+    [catalogRows, layoutPrefs.hideWatched, watchedIds]
   );
+  const posterCardWidth = layoutPrefs.posterSize === 'compact' ? 'w-[86px]' : 'w-[98px]';
   const anyCatalogLoading = catalogRows.some((r) => r.loading);
 
-  // Build featured hero slides from loaded addon catalog items
+  // Build featured hero slides from loaded addon catalog items (or showcase layout preview when no addons installed)
   const heroItems = useMemo(() => {
+    if (addons.length === 0) {
+      return PREVIEW_SHOWCASE_ITEMS.slice(0, 3);
+    }
     const seen = new Set<string>();
     const list: StremioMetaPreview[] = [];
     for (const row of visibleCatalogRows) {
@@ -306,7 +399,7 @@ export function MobilePreview({
       }
     }
     return list;
-  }, [visibleCatalogRows]);
+  }, [addons.length, visibleCatalogRows]);
 
   useEffect(() => {
     if (heroIndex >= heroItems.length) {
@@ -353,6 +446,45 @@ export function MobilePreview({
 
   const removeAddon = (manifestUrl: string) => {
     onAddonsChange(addons.filter((a) => a.manifestUrl !== manifestUrl));
+  };
+
+  // Enhanced Discover items (live catalog shelves or preview showcase)
+  const discoverItems = useMemo(() => {
+    const base: StremioMetaPreview[] =
+      addons.length === 0
+        ? PREVIEW_SHOWCASE_ITEMS.filter((it) => typeFilter === 'all' || it.type === typeFilter)
+        : visibleCatalogRows
+            .filter((row) => discoverSource === 'all' || row.key === discoverSource)
+            .flatMap((row) => row.items)
+            .filter(
+              (item, idx, arr) =>
+                arr.findIndex((x) => x.id === item.id && x.type === item.type) === idx
+            );
+
+    const filtered =
+      addons.length === 0 && genreFilter !== 'All'
+        ? base.filter((it) => it.genres?.includes(genreFilter))
+        : base;
+
+    const copy = [...filtered];
+    if (discoverSort === 'rating') {
+      copy.sort((a, b) => Number(b.imdbRating || 0) - Number(a.imdbRating || 0));
+    } else if (discoverSort === 'year') {
+      copy.sort((a, b) => {
+        const ay = Number(extractYear(a.releaseInfo, a.year).slice(0, 4)) || 0;
+        const by = Number(extractYear(b.releaseInfo, b.year).slice(0, 4)) || 0;
+        return by - ay;
+      });
+    }
+    return copy.slice(0, 36);
+  }, [addons.length, typeFilter, genreFilter, visibleCatalogRows, discoverSource, discoverSort]);
+
+  const openSearchTab = () => {
+    setHostView('stremio');
+    setStremioTab('search');
+    setSelectedPreview(null);
+    setStreamSheetTarget(null);
+    window.setTimeout(() => searchInputRef.current?.focus(), 60);
   };
 
   const runSearch = async (e?: React.FormEvent) => {
@@ -482,7 +614,7 @@ export function MobilePreview({
   };
 
   const handleSaveProgress = (pos: number, dur: number) => {
-    if (!activePlayback || !selectedPreview) return;
+    if (!activePlayback || !selectedPreview || !layoutPrefs.rememberProgress) return;
     const entry: WatchProgressEntry = {
       metaId: selectedPreview.id,
       videoId: activePlayback.videoId,
@@ -509,6 +641,52 @@ export function MobilePreview({
     });
   };
 
+  const showNotice = (msg: string) => {
+    setSettingsNotice(msg);
+    window.setTimeout(() => setSettingsNotice((curr) => (curr === msg ? null : curr)), 2400);
+  };
+
+  const exportBackupJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      layoutPrefs,
+      addons,
+      library,
+      collections,
+      progressList,
+      watchedIds,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'tubestream-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    showNotice('Backup downloaded');
+  };
+
+  const sortedStreams = useMemo(() => {
+    const copy = [...streams];
+    if (layoutPrefs.streamSort === 'addon') return copy;
+    if (layoutPrefs.streamSort === 'size') {
+      return copy.sort(
+        (a, b) =>
+          (a.raw.behaviorHints?.videoSize ?? Number.MAX_SAFE_INTEGER) -
+          (b.raw.behaviorHints?.videoSize ?? Number.MAX_SAFE_INTEGER)
+      );
+    }
+    const rank = (q: string) => {
+      const s = q.toLowerCase();
+      if (s.includes('2160') || s.includes('4k')) return 4;
+      if (s.includes('1080')) return 3;
+      if (s.includes('720')) return 2;
+      if (s.includes('480')) return 1;
+      return 0;
+    };
+    return copy.sort((a, b) => rank(b.quality) - rank(a.quality));
+  }, [streams, layoutPrefs.streamSort]);
+
   const toggleSaved = (meta: StremioMetaPreview) => {
     const exists = library.some((e) => e.id === meta.id && e.type === meta.type);
     if (exists) {
@@ -526,6 +704,82 @@ export function MobilePreview({
         },
         ...library,
       ]);
+    }
+  };
+
+  const activeCollection = useMemo(
+    () => (activeCollectionId ? collections.find((c) => c.id === activeCollectionId) ?? null : null),
+    [activeCollectionId, collections]
+  );
+
+  const toLibraryEntry = (meta: StremioMetaPreview): LibraryEntry => ({
+    id: meta.id,
+    type: meta.type,
+    name: meta.name,
+    poster: meta.poster,
+    year: extractYear(meta.releaseInfo, meta.year),
+    imdbRating: meta.imdbRating ? String(meta.imdbRating) : undefined,
+    savedAt: Date.now(),
+  });
+
+  const createCollection = (rawName: string, initialItem?: StremioMetaPreview): CollectionFolder | null => {
+    const name = rawName.trim();
+    if (!name) return null;
+    const folder: CollectionFolder = {
+      id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      items: initialItem ? [toLibraryEntry(initialItem)] : [],
+      createdAt: Date.now(),
+    };
+    onCollectionsChange([folder, ...collections]);
+    if (initialItem && !library.some((e) => e.id === initialItem.id && e.type === initialItem.type)) {
+      onLibraryChange([toLibraryEntry(initialItem), ...library]);
+    }
+    return folder;
+  };
+
+  const deleteCollection = (colId: string) => {
+    onCollectionsChange(collections.filter((c) => c.id !== colId));
+    if (activeCollectionId === colId) {
+      setActiveCollectionId(null);
+      setRenamingCollection(false);
+    }
+  };
+
+  const renameCollection = (colId: string, rawName: string) => {
+    const name = rawName.trim();
+    if (!name) return;
+    onCollectionsChange(collections.map((c) => (c.id === colId ? { ...c, name } : c)));
+    setRenamingCollection(false);
+  };
+
+  const toggleCollectionHome = (colId: string) => {
+    onCollectionsChange(
+      collections.map((c) => (c.id === colId ? { ...c, showOnHome: !c.showOnHome } : c))
+    );
+  };
+
+  const toggleItemInCollection = (colId: string, item: StremioMetaPreview | LibraryEntry) => {
+    const existsInLib = library.some((e) => e.id === item.id && e.type === item.type);
+    const entry: LibraryEntry =
+      'savedAt' in item ? item : toLibraryEntry(item);
+    let added = false;
+    onCollectionsChange(
+      collections.map((c) => {
+        if (c.id !== colId) return c;
+        const has = c.items.some((i) => i.id === entry.id && i.type === entry.type);
+        if (has) {
+          return {
+            ...c,
+            items: c.items.filter((i) => !(i.id === entry.id && i.type === entry.type)),
+          };
+        }
+        added = true;
+        return { ...c, items: [entry, ...c.items] };
+      })
+    );
+    if (added && !existsInLib) {
+      onLibraryChange([entry, ...library]);
     }
   };
 
@@ -568,16 +822,15 @@ export function MobilePreview({
 
   return (
     <div
-      className={`relative mx-auto w-full max-w-[390px] rounded-[36px] border-[8px] border-neutral-900 dark:border-[#242424] bg-white dark:bg-[#0F0F0F] shadow-2xl overflow-hidden flex flex-col h-[780px] ${
-        theme === 'dark' ? 'text-[#F1F1F1]' : 'text-[#0F0F0F]'
-      }`}
+      data-yt-theme={layoutPrefs.hostTheme || 'youtube'}
+      className="relative mx-auto w-full max-w-[390px] rounded-[36px] border-[8px] border-neutral-900 dark:border-[#242424] bg-[var(--yt-bg)] text-[var(--yt-text)] shadow-2xl overflow-hidden flex flex-col h-[780px] transition-colors"
     >
       {/* Android 12 Status Bar */}
       <div
         className={`h-7 px-5 flex items-center justify-between text-[11px] font-medium shrink-0 tabular-nums z-30 ${
           isNuvioFullHero
             ? 'absolute top-0 inset-x-0 bg-gradient-to-b from-black/70 to-transparent text-white'
-            : 'bg-white dark:bg-[#0F0F0F] text-neutral-700 dark:text-neutral-300'
+            : 'bg-[var(--yt-bg)] text-[var(--yt-muted)]'
         }`}
       >
         <span>9:41</span>
@@ -589,17 +842,38 @@ export function MobilePreview({
       </div>
 
       {/* Main Viewport */}
-      <div className="relative flex-1 flex flex-col min-h-0 bg-white dark:bg-[#0F0F0F]">
+      <div className="relative flex-1 flex flex-col min-h-0 bg-[var(--yt-bg)]">
         {/* TOP HEADER — YouTube Header when on YouTube, Floating Nuvio Bar when on Hero Home */}
         {hostView !== 'stremio' ? (
-          <div className="h-12 px-3 flex items-center justify-between gap-2 border-b border-neutral-200 dark:border-white/10 shrink-0">
+          <div className="h-12 px-3 flex items-center justify-between gap-2 border-b border-[var(--yt-border)] bg-[var(--yt-bg)] shrink-0">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="h-5 w-7 rounded-[5px] bg-[#FF0033] flex items-center justify-center shrink-0">
-                <Play className="h-3 w-3 fill-white text-white ml-0.5" />
-              </div>
-              <span className="font-display text-[15px] font-bold tracking-tight truncate">
-                {hostView === 'youtube-you' ? 'You' : 'YouTube'}
-              </span>
+              {patchConfig.placement === 'logo-slot' && hostView !== 'youtube-you' ? (
+                <button
+                  onClick={() => {
+                    setHostView('stremio');
+                    setStremioTab('home');
+                    setSelectedPreview(null);
+                  }}
+                  aria-label="Open Nuvio / Stremio"
+                  className="flex items-center gap-2 min-w-0 cursor-pointer"
+                >
+                  <div className="h-5 w-7 rounded-[5px] bg-[var(--yt-accent)] flex items-center justify-center shrink-0">
+                    <Play className="h-3 w-3 fill-white text-white ml-0.5" />
+                  </div>
+                  <span className="font-display text-[15px] font-bold tracking-tight truncate">
+                    YouTube
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <div className="h-5 w-7 rounded-[5px] bg-[var(--yt-accent)] flex items-center justify-center shrink-0">
+                    <Play className="h-3 w-3 fill-white text-white ml-0.5" />
+                  </div>
+                  <span className="font-display text-[15px] font-bold tracking-tight truncate">
+                    {hostView === 'youtube-you' ? 'You' : 'YouTube'}
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
@@ -611,20 +885,16 @@ export function MobilePreview({
                     setSelectedPreview(null);
                   }}
                   aria-label="Open Nuvio / Stremio"
-                  className="h-8 px-2.5 rounded-full bg-neutral-100 dark:bg-white/12 hover:bg-[#FF0033] hover:text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="h-8 px-2.5 rounded-full bg-[var(--yt-surface)] hover:bg-[var(--yt-accent)] hover:text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <Puzzle className="h-3.5 w-3.5" />
                   <span>Nuvio</span>
                 </button>
               )}
               <button
-                onClick={() => {
-                  setHostView('stremio');
-                  setStremioTab('search');
-                  setSelectedPreview(null);
-                }}
+                onClick={openSearchTab}
                 aria-label="Search"
-                className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-white/10 transition-colors"
+                className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-[var(--yt-surface)] transition-colors"
               >
                 <Search className="h-4.5 w-4.5" />
               </button>
@@ -635,7 +905,7 @@ export function MobilePreview({
             className={`h-12 px-3 flex items-center justify-between gap-2 shrink-0 z-30 ${
               isNuvioFullHero
                 ? 'absolute top-7 inset-x-0 bg-gradient-to-b from-black/55 to-transparent text-white'
-                : 'border-b border-neutral-200 dark:border-white/10 bg-white dark:bg-[#0F0F0F]'
+                : 'border-b border-[var(--yt-border)] bg-[var(--yt-bg)]'
             }`}
           >
             <div className="flex items-center gap-1.5 min-w-0">
@@ -644,11 +914,17 @@ export function MobilePreview({
                   if (selectedPreview) {
                     setSelectedPreview(null);
                     setStreamSheetTarget(null);
+                  } else if (stremioTab === 'library' && activeCollection) {
+                    setActiveCollectionId(null);
                   } else {
                     setHostView('youtube-home');
                   }
                 }}
-                aria-label={selectedPreview ? 'Back' : 'Back to YouTube'}
+                aria-label={
+                  selectedPreview || (stremioTab === 'library' && activeCollection)
+                    ? 'Back'
+                    : 'Back to YouTube'
+                }
                 className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
                   isNuvioFullHero
                     ? 'hover:bg-white/15'
@@ -665,40 +941,11 @@ export function MobilePreview({
                   : stremioTab === 'search'
                   ? 'Search'
                   : stremioTab === 'library'
-                  ? 'Library'
-                  : 'Addons'}
+                  ? activeCollection
+                    ? activeCollection.name
+                    : 'Library'
+                  : 'Settings'}
               </span>
-            </div>
-
-            <div className="flex items-center gap-0.5 shrink-0">
-              {!selectedPreview && stremioTab === 'home' && (
-                <button
-                  onClick={() => setShowLayoutSheet(true)}
-                  aria-label="Home layout settings"
-                  title="Nuvio Enhanced home layout"
-                  className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors ${
-                    isNuvioFullHero
-                      ? 'hover:bg-white/15'
-                      : 'hover:bg-neutral-100 dark:hover:bg-white/10'
-                  }`}
-                >
-                  <SlidersHorizontal className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                onClick={() => {
-                  setStremioTab('search');
-                  setSelectedPreview(null);
-                }}
-                aria-label="Search addons"
-                className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors ${
-                  isNuvioFullHero
-                    ? 'hover:bg-white/15'
-                    : 'hover:bg-neutral-100 dark:hover:bg-white/10'
-                }`}
-              >
-                <Search className="h-4.5 w-4.5" />
-              </button>
             </div>
           </div>
         )}
@@ -708,10 +955,16 @@ export function MobilePreview({
           {/* YOUTUBE HOME (Shows where the Nuvio button lives before tapping it) */}
           {hostView === 'youtube-home' && (
             <div className="p-4 space-y-4">
-              <div className="rounded-xl bg-neutral-100 dark:bg-[#1A1A1A] p-4 space-y-2.5">
-                <p className="text-sm font-semibold">Tap the Nuvio button inside YouTube</p>
-                <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                  {patchConfig.placement === 'top-bar'
+              <div className="rounded-xl bg-[var(--yt-surface)] p-4 space-y-2.5">
+                <p className="text-sm font-semibold">
+                  {patchConfig.placement === 'logo-slot'
+                    ? 'Tap the top-left YouTube logo'
+                    : 'Tap the Nuvio button inside YouTube'}
+                </p>
+                <p className="text-xs text-[var(--yt-muted)] leading-relaxed">
+                  {patchConfig.placement === 'logo-slot'
+                    ? 'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
+                    : patchConfig.placement === 'top-bar'
                     ? 'The Nuvio button sits right beside Search in YouTube’s top bar so official Morphe bottom-bar patches keep working unchanged.'
                     : patchConfig.placement === 'bottom-slot'
                     ? 'The Nuvio button sits inside YouTube’s bottom tab bar (appended after official Morphe Hide/Reorder patches).'
@@ -722,7 +975,7 @@ export function MobilePreview({
                     setHostView('stremio');
                     setStremioTab('home');
                   }}
-                  className="h-9 px-3.5 rounded-lg bg-[#FF0033] hover:bg-[#E0002D] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                  className="h-9 px-3.5 rounded-lg bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                 >
                   Open Nuvio Home
                   <ChevronRight className="h-3.5 w-3.5" />
@@ -731,12 +984,12 @@ export function MobilePreview({
               <div className="space-y-3 opacity-60">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="space-y-2">
-                    <div className="aspect-video rounded-xl bg-neutral-200 dark:bg-[#212121]" />
+                    <div className="aspect-video rounded-xl bg-[var(--yt-surface)]" />
                     <div className="flex gap-2.5">
-                      <div className="h-8 w-8 rounded-full bg-neutral-200 dark:bg-[#212121] shrink-0" />
+                      <div className="h-8 w-8 rounded-full bg-[var(--yt-surface)] shrink-0" />
                       <div className="space-y-1.5 flex-1">
-                        <div className="h-3 w-4/5 rounded bg-neutral-200 dark:bg-[#212121]" />
-                        <div className="h-2.5 w-1/2 rounded bg-neutral-200 dark:bg-[#212121]" />
+                        <div className="h-3 w-4/5 rounded bg-[var(--yt-surface)]" />
+                        <div className="h-2.5 w-1/2 rounded bg-[var(--yt-surface)]" />
                       </div>
                     </div>
                   </div>
@@ -748,7 +1001,7 @@ export function MobilePreview({
           {/* YOUTUBE "YOU" TAB (Alternative Entry Point) */}
           {hostView === 'youtube-you' && (
             <div className="p-4 space-y-3">
-              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              <p className="text-xs font-medium text-[var(--yt-muted)]">
                 Library & Patched Entries
               </p>
               <button
@@ -757,22 +1010,22 @@ export function MobilePreview({
                   setStremioTab('home');
                   setSelectedPreview(null);
                 }}
-                className="w-full p-3.5 rounded-xl bg-neutral-100 dark:bg-[#1E1E1E] hover:bg-neutral-200/70 dark:hover:bg-[#272727] flex items-center justify-between transition-colors text-left"
+                className="w-full p-3.5 rounded-xl bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] flex items-center justify-between transition-colors text-left"
               >
                 <div className="flex items-center gap-3">
-                  <div className="h-9 w-9 rounded-lg bg-[#FF0033] text-white flex items-center justify-center">
+                  <div className="h-9 w-9 rounded-lg bg-[var(--yt-accent)] text-white flex items-center justify-center">
                     <Puzzle className="h-4.5 w-4.5" />
                   </div>
                   <div>
                     <p className="text-sm font-semibold">Nuvio / Stremio</p>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                    <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
                       {addons.length} addon{addons.length === 1 ? '' : 's'} · {library.length} saved
                     </p>
                   </div>
                 </div>
                 <ChevronRight className="h-4 w-4 text-neutral-400" />
               </button>
-              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed pt-1">
+              <p className="text-[11px] text-[var(--yt-muted)] leading-relaxed pt-1">
                 In the “You Menu” placement strategy, the patch never modifies YouTube’s bottom navigation bar or top toolbar.
               </p>
             </div>
@@ -780,163 +1033,480 @@ export function MobilePreview({
 
           {/* NUVIOMOBILE-ENHANCED HOME / STREMIO SECTION */}
           {hostView === 'stremio' && !selectedPreview && (
-            <div className="pb-6">
-              {/* HOME TAB — modeled directly on luqmanfadlli/NuvioMobile-Enhanced */}
+            <div className="pb-4">
+              {/* HOME TAB — compact, minimal streaming homepage */}
               {stremioTab === 'home' && (
-                <div className="space-y-5">
-                  {/* FULL-BLEED HERO CAROUSEL */}
+                <div className="space-y-4">
+                  {/* COMPACT HERO */}
                   {activeHero && (
-                    <div className="relative h-[480px] w-full overflow-hidden bg-neutral-950">
+                    <div className="relative h-[304px] w-full overflow-hidden bg-[var(--yt-bg)]">
                       <PosterImage
                         src={activeHero.background || activeHero.poster}
                         alt={activeHero.name}
                         className={`w-full h-full object-center transition-transform duration-700 ${
-                          layoutPrefs.heroTrailerAutoplay ? 'scale-[1.06]' : 'scale-100'
+                          layoutPrefs.heroTrailerAutoplay ? 'scale-[1.04]' : 'scale-100'
                         }`}
                       />
 
-                      {/* Ambient Scrim fading seamlessly into Light/Dark page canvas */}
-                      <div
-                        className={`absolute inset-0 ${
-                          theme === 'dark'
-                            ? 'bg-gradient-to-t from-[#0F0F0F] via-[#0F0F0F]/45 to-black/35'
-                            : 'bg-gradient-to-t from-white via-white/40 to-black/40'
-                        }`}
-                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/35" />
+                      <div className="absolute bottom-0 inset-x-0 h-5 bg-gradient-to-t from-[var(--yt-bg)] to-transparent pointer-events-none" />
 
-                      {/* Hero Carousel Controls (Prev/Next + Mute Toggle when Trailer Autoplay is enabled) */}
-                      <div className="absolute right-3 top-[86px] flex items-center gap-1.5 z-20">
-                        {layoutPrefs.heroTrailerAutoplay && (
-                          <button
-                            onClick={() => setHeroMuted((m) => !m)}
-                            aria-label={heroMuted ? 'Unmute trailer preview' : 'Mute trailer preview'}
-                            className="h-8 w-8 rounded-full bg-black/50 backdrop-blur-md text-white flex items-center justify-center hover:bg-black/70 transition-colors"
-                          >
-                            {heroMuted ? (
-                              <VolumeX className="h-4 w-4" />
-                            ) : (
-                              <Volume2 className="h-4 w-4" />
-                            )}
-                          </button>
-                        )}
-                        {heroItems.length > 1 && (
-                          <>
-                            <button
-                              onClick={() =>
-                                setHeroIndex((i) => (i - 1 + heroItems.length) % heroItems.length)
-                              }
-                              aria-label="Previous featured title"
-                              className="h-8 w-8 rounded-full bg-black/45 backdrop-blur-md text-white flex items-center justify-center hover:bg-black/70 transition-colors"
-                            >
-                              <ChevronLeft className="h-4 w-4" />
-                            </button>
-                            <button
-                              onClick={() => setHeroIndex((i) => (i + 1) % heroItems.length)}
-                              aria-label="Next featured title"
-                              className="h-8 w-8 rounded-full bg-black/45 backdrop-blur-md text-white flex items-center justify-center hover:bg-black/70 transition-colors"
-                            >
-                              <ChevronRight className="h-4 w-4" />
-                            </button>
-                          </>
-                        )}
-                      </div>
+                      {layoutPrefs.heroTrailerAutoplay && (
+                        <button
+                          onClick={() => setHeroMuted((m) => !m)}
+                          aria-label={heroMuted ? 'Unmute trailer preview' : 'Mute trailer preview'}
+                          className="absolute right-3 top-[78px] z-20 h-7 w-7 rounded-full bg-black/45 text-white flex items-center justify-center hover:bg-black/65 transition-colors"
+                        >
+                          {heroMuted ? (
+                            <VolumeX className="h-3.5 w-3.5" />
+                          ) : (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
 
-                      {/* Bottom Hero Title, Metadata & Integrated Quick Actions */}
-                      <div className="absolute bottom-0 inset-x-0 px-4 pb-4 space-y-2.5 z-20">
+                      <div className="absolute bottom-0 inset-x-0 px-4 pb-3.5 space-y-1.5 z-20 text-white">
                         {activeHero.logo ? (
                           <img
                             src={activeHero.logo}
                             alt={activeHero.name}
                             referrerPolicy="no-referrer"
-                            className="max-h-14 max-w-[230px] object-contain object-left drop-shadow-md"
+                            className="max-h-9 max-w-[180px] object-contain object-left"
                           />
                         ) : (
-                          <h2 className="font-display text-2xl font-bold leading-tight tracking-tight line-clamp-2">
+                          <h2 className="font-display text-[22px] font-bold leading-tight tracking-tight truncate">
                             {activeHero.name}
                           </h2>
                         )}
 
-                        <p className="text-[11px] font-medium text-neutral-700 dark:text-neutral-200 tabular-nums">
+                        <p className="text-[11px] text-white/75 tabular-nums truncate">
                           {[
                             activeHero.type === 'series' ? 'Series' : 'Movie',
                             !layoutPrefs.hideReleaseDates
                               ? extractYear(activeHero.releaseInfo, activeHero.year)
                               : '',
                             layoutPrefs.showHeroRatings && activeHero.imdbRating
-                              ? `IMDb ${activeHero.imdbRating}`
+                              ? String(activeHero.imdbRating)
                               : '',
-                            activeHero.genres?.[0] ?? '',
                           ]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>
 
-                        {activeHero.description && (
-                          <p className="text-xs text-neutral-700 dark:text-neutral-300 line-clamp-2 leading-relaxed">
-                            {activeHero.description}
-                          </p>
-                        )}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center gap-2">
+                            {addons.length === 0 ? (
+                              <button
+                                onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
+                                disabled={installingAddon}
+                                className="h-8 px-3.5 rounded-lg bg-white text-[#0F0F0F] hover:bg-white/90 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-opacity disabled:opacity-70 whitespace-nowrap"
+                              >
+                                {installingAddon ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Play className="h-3 w-3 fill-current" />
+                                )}
+                                Load Cinemeta
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => openDetails(activeHero, true)}
+                                className="h-8 px-4 rounded-lg bg-white text-[#0F0F0F] hover:bg-white/90 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-opacity whitespace-nowrap"
+                              >
+                                <Play className="h-3 w-3 fill-current" />
+                                Watch
+                              </button>
+                            )}
 
-                        {layoutPrefs.heroTrailerAutoplay && (
-                          <p className="text-[10px] text-neutral-600 dark:text-neutral-300/80">
-                            Carousel auto-advance paused while trailer mode is active
-                          </p>
-                        )}
+                            <button
+                              onClick={() =>
+                                addons.length === 0 ? setStremioTab('settings') : toggleSaved(activeHero)
+                              }
+                              aria-label={
+                                addons.length === 0
+                                  ? 'Add addon manifest'
+                                  : isHeroSaved
+                                  ? 'Remove from library'
+                                  : 'Save to library'
+                              }
+                              className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                                addons.length > 0 && isHeroSaved
+                                  ? 'bg-[var(--yt-accent)] text-white'
+                                  : 'bg-white/15 hover:bg-white/25 text-white'
+                              }`}
+                            >
+                              {addons.length === 0 ? (
+                                <Plus className="h-4 w-4" />
+                              ) : (
+                                <Bookmark className={`h-3.5 w-3.5 ${isHeroSaved ? 'fill-current' : ''}`} />
+                              )}
+                            </button>
+                          </div>
 
-                        <div className="flex items-center gap-2 pt-0.5">
-                          <button
-                            onClick={() => openDetails(activeHero, true)}
-                            className="flex-1 h-10 rounded-xl bg-neutral-900 text-white dark:bg-white dark:text-[#0F0F0F] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-90 transition-opacity"
-                          >
-                            <Play className="h-3.5 w-3.5 fill-current" />
-                            Watch
-                          </button>
-                          <button
-                            onClick={() => toggleSaved(activeHero)}
-                            aria-label={isHeroSaved ? 'Remove from library' : 'Save to library'}
-                            className={`h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 backdrop-blur-md transition-colors ${
-                              isHeroSaved
-                                ? 'bg-[#FF0033] text-white'
-                                : 'bg-black/15 dark:bg-white/15 hover:bg-black/25 dark:hover:bg-white/25'
-                            }`}
-                          >
-                            <Bookmark className={`h-3.5 w-3.5 ${isHeroSaved ? 'fill-current' : ''}`} />
-                            {isHeroSaved ? 'Saved' : 'My list'}
-                          </button>
-                          <button
-                            onClick={() => openDetails(activeHero)}
-                            aria-label="More details"
-                            className="h-10 w-10 rounded-xl bg-black/15 dark:bg-white/15 hover:bg-black/25 dark:hover:bg-white/25 backdrop-blur-md flex items-center justify-center shrink-0 transition-colors"
-                          >
-                            <Info className="h-4 w-4" />
-                          </button>
+                          {heroItems.length > 1 && (
+                            <div className="flex items-center gap-1">
+                              {heroItems.map((slide, idx) => (
+                                <button
+                                  key={`${slide.type}:${slide.id}`}
+                                  onClick={() => setHeroIndex(idx)}
+                                  aria-label={`Slide ${idx + 1}`}
+                                  className={`h-1 rounded-full transition-all ${
+                                    idx === heroIndex ? 'w-3.5 bg-white' : 'w-1 bg-white/35'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          )}
                         </div>
 
-                        {/* Carousel Slide Progress Indicators */}
-                        {heroItems.length > 1 && (
-                          <div className="flex items-center justify-center gap-1.5 pt-1">
-                            {heroItems.map((slide, idx) => (
-                              <button
-                                key={`${slide.type}:${slide.id}`}
-                                onClick={() => setHeroIndex(idx)}
-                                aria-label={`Go to slide ${idx + 1}`}
-                                className={`h-1 rounded-full transition-all ${
-                                  idx === heroIndex
-                                    ? 'w-6 bg-[#FF0033]'
-                                    : 'w-2 bg-neutral-400/50 dark:bg-white/35'
-                                }`}
-                              />
-                            ))}
-                          </div>
+                        {addonInstallError && addons.length === 0 && (
+                          <p className="text-[11px] text-[#FF6B63] pt-0.5">{addonInstallError}</p>
                         )}
                       </div>
                     </div>
                   )}
 
-                  {/* Type & Genre Filters right beneath the Hero */}
+                  {/* Type & Genre Strip (live addons) */}
                   {addons.length > 0 && (
-                    <div className="space-y-2.5 px-3.5">
-                      <div className="flex items-center gap-1 p-0.5 rounded-lg bg-neutral-100 dark:bg-[#1E1E1E]">
+                    <div className="space-y-2 px-3.5">
+                      <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--yt-surface)]">
+                        {(
+                          [
+                            { id: 'all', label: 'All' },
+                            { id: 'movie', label: 'Movies' },
+                            { id: 'series', label: 'Series' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            onClick={() => setTypeFilter(opt.id)}
+                            className={`flex-1 h-6.5 rounded-md text-[11px] font-medium transition-colors ${
+                              typeFilter === opt.id
+                                ? 'bg-white dark:bg-[#2E2E2E] text-neutral-900 dark:text-white'
+                                : 'text-[var(--yt-muted)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      {availableGenres.length > 1 && (
+                        <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                          {availableGenres.map((genre) => (
+                            <button
+                              key={genre}
+                              onClick={() => setGenreFilter(genre)}
+                              className={`px-2.5 h-6 rounded-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                                genreFilter === genre
+                                  ? 'bg-[var(--yt-accent)] text-white'
+                                  : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
+                              }`}
+                            >
+                              {genre}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Minimal Preview Rows (when no addons are connected yet) */}
+                  {addons.length === 0 && (
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <h3 className="px-3.5 text-[13px] font-semibold tracking-tight">
+                          Trending today
+                        </h3>
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {PREVIEW_SHOWCASE_ITEMS.map((item) => (
+                            <button
+                              key={`tr-${item.id}`}
+                              onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
+                              className={`${posterCardWidth} shrink-0 text-left space-y-1 group snap-start`}
+                            >
+                              <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                <PosterImage
+                                  src={item.poster}
+                                  alt={item.name}
+                                  className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <h3 className="px-3.5 text-[13px] font-semibold tracking-tight">
+                          Popular series
+                        </h3>
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {[
+                            PREVIEW_SHOWCASE_ITEMS[4],
+                            PREVIEW_SHOWCASE_ITEMS[0],
+                            PREVIEW_SHOWCASE_ITEMS[2],
+                            PREVIEW_SHOWCASE_ITEMS[3],
+                          ].map((item) => (
+                            <button
+                              key={`ser-${item.id}`}
+                              onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
+                              className={`${posterCardWidth} shrink-0 text-left space-y-1 group snap-start`}
+                            >
+                              <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                <PosterImage
+                                  src={item.poster}
+                                  alt={item.name}
+                                  className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="px-3.5 pt-1">
+                        <button
+                          onClick={() => setStremioTab('settings')}
+                          className="text-[11px] text-[var(--yt-muted)] hover:text-[var(--yt-text)] transition-colors"
+                        >
+                          Preview · Configure addons in Settings
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quiet loading state */}
+                  {addons.length > 0 && visibleCatalogRows.length === 0 && anyCatalogLoading && (
+                    <div className="px-4 py-10 flex items-center justify-center gap-2 text-xs text-[var(--yt-muted)]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--yt-accent)]" />
+                      <span>Loading catalogs...</span>
+                    </div>
+                  )}
+
+                  {/* Uniform minimal live catalog shelves */}
+                  {visibleCatalogRows.map((row) => {
+                    const useGrid = layoutPrefs.shelfRows >= 2;
+                    const visibleItems = useGrid
+                      ? row.items.slice(0, layoutPrefs.shelfRows * 3)
+                      : row.items;
+                    return (
+                      <div key={row.key} className="space-y-2">
+                        <h3 className="px-3.5 text-[13px] font-semibold tracking-tight truncate">
+                          {row.title}
+                        </h3>
+
+                        {row.error ? (
+                          <div className="mx-3.5 p-2.5 rounded-lg bg-[var(--yt-surface)] text-[11px] text-[#FF4E45] flex items-start gap-2">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                            <span>{row.error}</span>
+                          </div>
+                        ) : useGrid ? (
+                          <div className="grid grid-cols-3 gap-2.5 px-3.5">
+                            {visibleItems.map((item) => (
+                              <button
+                                key={`${item.type}:${item.id}`}
+                                onClick={() => openDetails(item)}
+                                className="text-left space-y-1 group"
+                              >
+                                <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                  <PosterImage
+                                    src={item.poster}
+                                    alt={item.name}
+                                    className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                </div>
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                            {visibleItems.map((item) => (
+                              <button
+                                key={`${item.type}:${item.id}`}
+                                onClick={() => openDetails(item)}
+                                className={`${posterCardWidth} shrink-0 text-left space-y-1 group snap-start`}
+                              >
+                                <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                  <PosterImage
+                                    src={item.poster}
+                                    alt={item.name}
+                                    className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                </div>
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Pinned Nuvio Collections on Home */}
+                  {collections
+                    .filter((c) => c.showOnHome && c.items.length > 0)
+                    .map((col) => (
+                      <div key={`home-col-${col.id}`} className="space-y-2">
+                        <h3 className="px-3.5 text-[13px] font-semibold tracking-tight truncate">
+                          {col.name}
+                        </h3>
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {col.items.map((item) => (
+                            <button
+                              key={`hc-${col.id}-${item.type}:${item.id}`}
+                              onClick={() =>
+                                openDetails({
+                                  id: item.id,
+                                  type: item.type,
+                                  name: item.name,
+                                  poster: item.poster,
+                                  year: item.year,
+                                  imdbRating: item.imdbRating,
+                                })
+                              }
+                              className="w-[98px] shrink-0 text-left space-y-1 group snap-start"
+                            >
+                              <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                <PosterImage
+                                  src={item.poster}
+                                  alt={item.name}
+                                  className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              {/* SEARCH & ENHANCED DISCOVER TAB */}
+              {stremioTab === 'search' && (
+                <div className="p-3.5 space-y-3.5">
+                  <form onSubmit={runSearch} className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--yt-muted)]" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value);
+                          if (!e.target.value.trim()) {
+                            setSearchSubmitted(false);
+                            setSearchResults([]);
+                            setSearchErrors([]);
+                          }
+                        }}
+                        placeholder="Search or discover below..."
+                        className="w-full h-9 pl-8 pr-7 rounded-lg bg-[var(--yt-surface)] text-xs outline-none focus:ring-1 focus:ring-[var(--yt-accent)]"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setSearchSubmitted(false);
+                            setSearchResults([]);
+                            setSearchErrors([]);
+                            searchInputRef.current?.focus();
+                          }}
+                          aria-label="Clear search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--yt-muted)] hover:text-[var(--yt-text)]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={searchLoading}
+                      className="h-9 px-3 rounded-lg bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-medium shrink-0 disabled:opacity-60"
+                    >
+                      {searchLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Go'}
+                    </button>
+                  </form>
+
+                  {/* Search results mode */}
+                  {searchSubmitted ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[var(--yt-muted)] tabular-nums">
+                          {searchLoading
+                            ? 'Searching...'
+                            : `${searchResults.length} result${
+                                searchResults.length === 1 ? '' : 's'
+                              }`}
+                        </span>
+                        <button
+                          onClick={() => {
+                            setSearchSubmitted(false);
+                            setSearchResults([]);
+                            setSearchErrors([]);
+                            setSearchQuery('');
+                          }}
+                          className="font-medium text-[var(--yt-accent)] hover:underline"
+                        >
+                          Back to Discover
+                        </button>
+                      </div>
+
+                      {searchErrors.map((msg, i) => (
+                        <p key={i} className="text-[11px] text-[#FF4E45] flex items-start gap-1.5">
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>{msg}</span>
+                        </p>
+                      ))}
+
+                      {!searchLoading && searchResults.length === 0 && (
+                        <p className="text-xs text-[var(--yt-muted)] text-center py-6">
+                          No matching titles returned across your addons.
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {searchResults.map((item) => (
+                          <button
+                            key={`${item.type}:${item.id}`}
+                            onClick={() => openDetails(item)}
+                            className="text-left space-y-1"
+                          >
+                            <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                              <PosterImage
+                                src={item.poster}
+                                alt={item.name}
+                                className="w-full h-full"
+                              />
+                            </div>
+                            <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            <p className="text-[10px] text-[var(--yt-muted)] truncate">
+                              {item.type === 'series' ? 'Series' : 'Movie'}
+                              {!layoutPrefs.hideReleaseDates &&
+                              extractYear(item.releaseInfo, item.year)
+                                ? ` · ${extractYear(item.releaseInfo, item.year)}`
+                                : ''}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    /* Enhanced Discover options right under the search box */
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-semibold tracking-tight">Discover</span>
+                        <span className="text-[10.5px] text-[var(--yt-muted)] truncate tabular-nums">
+                          {discoverItems.length} titles
+                        </span>
+                      </div>
+
+                      {/* Type filter */}
+                      <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[var(--yt-surface)]">
                         {(
                           [
                             { id: 'all', label: 'All' },
@@ -949,24 +1519,58 @@ export function MobilePreview({
                             onClick={() => setTypeFilter(opt.id)}
                             className={`flex-1 h-7 rounded-md text-[11px] font-medium transition-colors ${
                               typeFilter === opt.id
-                                ? 'bg-white dark:bg-[#303030] text-neutral-900 dark:text-white shadow-sm'
-                                : 'text-neutral-600 dark:text-neutral-400'
+                                ? 'bg-[var(--yt-bg)] text-[var(--yt-text)] shadow-sm'
+                                : 'text-[var(--yt-muted)]'
                             }`}
                           >
                             {opt.label}
                           </button>
                         ))}
                       </div>
-                      {availableGenres.length > 1 && (
+
+                      {/* Source & Sort row */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          aria-label="Filter by catalog source"
+                          value={discoverSource}
+                          onChange={(e) => setDiscoverSource(e.target.value)}
+                          className="h-7.5 px-2 rounded-md bg-[var(--yt-surface)] text-[var(--yt-text)] text-[11px] outline-none border border-[var(--yt-border)]"
+                        >
+                          <option value="all">All catalogs</option>
+                          {visibleCatalogRows.map((row) => (
+                            <option key={row.key} value={row.key}>
+                              {row.title}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Sort discover results"
+                          value={discoverSort}
+                          onChange={(e) =>
+                            setDiscoverSort(e.target.value as 'featured' | 'rating' | 'year')
+                          }
+                          className="h-7.5 px-2 rounded-md bg-[var(--yt-surface)] text-[var(--yt-text)] text-[11px] outline-none border border-[var(--yt-border)]"
+                        >
+                          <option value="featured">Sort: Featured</option>
+                          <option value="rating">Sort: Top rated</option>
+                          <option value="year">Sort: Newest</option>
+                        </select>
+                      </div>
+
+                      {/* Genre chips */}
+                      {(availableGenres.length > 1 || addons.length === 0) && (
                         <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                          {availableGenres.map((genre) => (
+                          {(addons.length === 0
+                            ? ['All', 'Sci-Fi', 'Drama', 'Thriller', 'Mystery', 'Adventure']
+                            : availableGenres
+                          ).map((genre) => (
                             <button
                               key={genre}
                               onClick={() => setGenreFilter(genre)}
-                              className={`px-2.5 h-7 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                              className={`px-2.5 h-6.5 rounded-md text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                                 genreFilter === genre
-                                  ? 'bg-[#FF0033] text-white'
-                                  : 'bg-neutral-100 dark:bg-[#212121] text-neutral-700 dark:text-neutral-300'
+                                  ? 'bg-[var(--yt-accent)] text-white'
+                                  : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
                               }`}
                             >
                               {genre}
@@ -974,407 +1578,658 @@ export function MobilePreview({
                           ))}
                         </div>
                       )}
-                    </div>
-                  )}
 
-                  {/* Continue Watching Shelf (16:9 Widescreen Modern Streaming Cards) */}
-                  {progressList.length > 0 && (
-                    <div className="space-y-2.5">
-                      <div className="px-3.5 flex items-baseline justify-between">
-                        <h3 className="font-display text-[15px] font-bold tracking-tight">
-                          Continue watching
-                        </h3>
-                        <span className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
-                          {progressList.length}
-                        </span>
-                      </div>
-                      <div className="flex gap-3 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
-                        {progressList.map((entry) => {
-                          const pct =
-                            entry.durationSec > 0
-                              ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100))
-                              : 10;
-                          return (
-                            <button
-                              key={entry.videoId}
-                              onClick={() =>
-                                openDetails({
-                                  id: entry.metaId,
-                                  type: entry.type,
-                                  name: entry.name,
-                                  poster: entry.poster,
-                                })
-                              }
-                              className="w-[196px] shrink-0 text-left space-y-1.5 group snap-start"
-                            >
-                              <div className="relative aspect-video rounded-xl overflow-hidden bg-neutral-900">
-                                <PosterImage
-                                  src={entry.poster}
-                                  alt={entry.name}
-                                  className="w-full h-full object-center group-hover:scale-[1.04] transition-transform duration-200"
-                                />
-                                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                                <div className="absolute right-2.5 bottom-3 h-7 w-7 rounded-full bg-white/90 text-[#0F0F0F] flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
-                                  <Play className="h-3 w-3 fill-current ml-0.5" />
-                                </div>
-                                <div className="absolute bottom-0 inset-x-0 h-1 bg-white/25">
-                                  <div className="h-full bg-[#FF0033]" style={{ width: `${pct}%` }} />
-                                </div>
-                              </div>
-                              <div className="space-y-0.5">
-                                <p className="text-xs font-semibold truncate">{entry.name}</p>
-                                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-                                  {entry.type === 'series' ? 'Ready · ' : ''}
-                                  {entry.episodeLabel || formatTimeSec(entry.positionSec)}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Cinematic Empty-State Streaming Hero (Zero fake movie data) */}
-                  {addons.length === 0 && (
-                    <div className="space-y-5">
-                      <div className="relative h-[470px] w-full overflow-hidden bg-[#0F0F0F]">
-                        <img
-                          src="/src/assets/images/streaming_welcome_backdrop_1797921152982.jpg"
-                          alt="Cinema atmosphere"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover object-center"
-                        />
-                        <div
-                          className={`absolute inset-0 ${
-                            theme === 'dark'
-                              ? 'bg-gradient-to-t from-[#0F0F0F] via-[#0F0F0F]/55 to-black/45'
-                              : 'bg-gradient-to-t from-white via-white/85 to-black/40'
-                          }`}
-                        />
-                        <div className="absolute bottom-0 inset-x-0 px-4 pb-5 space-y-3 z-20">
-                          <p
-                            className={`text-[11px] font-medium ${
-                              theme === 'dark' ? 'text-white/80' : 'text-neutral-700'
-                            }`}
+                      {/* Discover grid */}
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {discoverItems.map((item) => (
+                          <button
+                            key={`disc-${item.type}:${item.id}`}
+                            onClick={() =>
+                              addons.length === 0
+                                ? installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)
+                                : openDetails(item)
+                            }
+                            className="text-left space-y-1 group"
                           >
-                            Nuvio · Powered by your Stremio addons
-                          </p>
-                          <h2
-                            className={`font-display text-[26px] font-bold leading-[1.12] tracking-tight text-balance ${
-                              theme === 'dark' ? 'text-white' : 'text-neutral-900'
-                            }`}
-                          >
-                            Your streaming home, right inside YouTube
-                          </h2>
-                          <p
-                            className={`text-xs leading-relaxed ${
-                              theme === 'dark' ? 'text-neutral-300' : 'text-neutral-700'
-                            }`}
-                          >
-                            Connect your addons to unlock the full-bleed hero carousel, Top 10 ranked rows, 16:9 Continue Watching, and direct HTTP playback.
-                          </p>
-                          <div className="flex items-center gap-2 pt-1">
-                            <button
-                              onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
-                              disabled={installingAddon}
-                              className="flex-1 h-10 rounded-xl bg-[#FF0033] hover:bg-[#E0002D] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
-                            >
-                              {installingAddon ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                              ) : (
-                                <Plus className="h-4 w-4" />
-                              )}
-                              Load Cinemeta
-                            </button>
-                            <button
-                              onClick={() => setStremioTab('addons')}
-                              className={`h-10 px-3.5 rounded-xl text-xs font-semibold backdrop-blur-md transition-colors whitespace-nowrap ${
-                                theme === 'dark'
-                                  ? 'bg-white/15 hover:bg-white/25 text-white'
-                                  : 'bg-neutral-900 hover:bg-neutral-800 text-white'
-                              }`}
-                            >
-                              Add manifest
-                            </button>
-                          </div>
-                          {addonInstallError && (
-                            <p className="text-[11px] text-[#FF4E45]">{addonInstallError}</p>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Clean Architecture Preview Strip */}
-                      <div className="px-4 grid grid-cols-3 gap-2.5">
-                        {[
-                          { label: 'Hero banner', sub: 'Live backdrops' },
-                          { label: 'Top 10 row', sub: 'Ranked posters' },
-                          { label: 'HTTP player', sub: 'Subs & audio' },
-                        ].map((card) => (
-                          <div
-                            key={card.label}
-                            className="p-3 rounded-xl bg-neutral-100 dark:bg-[#191919] space-y-0.5"
-                          >
-                            <p className="text-[11px] font-semibold truncate">{card.label}</p>
-                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
-                              {card.sub}
+                            <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                              <PosterImage
+                                src={item.poster}
+                                alt={item.name}
+                                className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            </div>
+                            <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
+                              {[
+                                !layoutPrefs.hideReleaseDates
+                                  ? extractYear(item.releaseInfo, item.year)
+                                  : '',
+                                layoutPrefs.showHeroRatings && item.imdbRating
+                                  ? String(item.imdbRating)
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </p>
-                          </div>
+                          </button>
                         ))}
                       </div>
+
+                      {addons.length === 0 && (
+                        <button
+                          onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
+                          disabled={installingAddon}
+                          className="w-full h-9 rounded-lg bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                        >
+                          {installingAddon ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5" />
+                          )}
+                          Load live Cinemeta catalog
+                        </button>
+                      )}
                     </div>
                   )}
-
-                  {/* Quiet loading state (auto-hides empty shelves just like NuvioMobile-Enhanced) */}
-                  {addons.length > 0 && visibleCatalogRows.length === 0 && anyCatalogLoading && (
-                    <div className="px-4 py-12 flex items-center justify-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-                      <Loader2 className="h-4 w-4 animate-spin text-[#FF0033]" />
-                      <span>Loading addon shelves...</span>
-                    </div>
-                  )}
-
-                  {/* Home Catalog Shelves (First row renders modern Top 10 Ranked Shelf when in carousel mode) */}
-                  {visibleCatalogRows.map((row, rowIdx) => {
-                    const useGrid = layoutPrefs.shelfRows >= 2;
-                    const isTopTenRow = !useGrid && rowIdx === 0 && !row.error && row.items.length >= 3;
-                    const visibleItems = useGrid
-                      ? row.items.slice(0, layoutPrefs.shelfRows * 3)
-                      : isTopTenRow
-                      ? row.items.slice(0, 10)
-                      : row.items;
-                    return (
-                      <div key={row.key} className="space-y-2.5">
-                        <div className="px-3.5 flex items-baseline justify-between gap-2">
-                          <h3 className="font-display text-[15px] font-bold tracking-tight truncate">
-                            {isTopTenRow ? `Top 10 · ${row.title}` : row.title}
-                          </h3>
-                          <span className="text-[10px] text-neutral-500 dark:text-neutral-400 shrink-0">
-                            {row.type === 'series' ? 'Series' : 'Movie'} · {row.addonName}
-                          </span>
-                        </div>
-
-                        {row.error ? (
-                          <div className="mx-3.5 p-2.5 rounded-lg bg-neutral-100 dark:bg-[#1E1E1E] text-[11px] text-[#FF4E45] flex items-start gap-2">
-                            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                            <span>{row.error}</span>
-                          </div>
-                        ) : useGrid ? (
-                          <div className="grid grid-cols-3 gap-2.5 px-3.5">
-                            {visibleItems.map((item) => (
-                              <button
-                                key={`${item.type}:${item.id}`}
-                                onClick={() => openDetails(item)}
-                                className="text-left space-y-1 group"
-                              >
-                                <div className="aspect-[2/3] rounded-xl overflow-hidden">
-                                  <PosterImage
-                                    src={item.poster}
-                                    alt={item.name}
-                                    className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                </div>
-                                <p className="text-[11px] font-medium truncate">{item.name}</p>
-                                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-                                  {[
-                                    !layoutPrefs.hideReleaseDates
-                                      ? extractYear(item.releaseInfo, item.year)
-                                      : '',
-                                    layoutPrefs.showHeroRatings && item.imdbRating
-                                      ? String(item.imdbRating)
-                                      : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              </button>
-                            ))}
-                          </div>
-                        ) : isTopTenRow ? (
-                          <div className="flex gap-3.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
-                            {visibleItems.map((item, idx) => (
-                              <button
-                                key={`${item.type}:${item.id}`}
-                                onClick={() => openDetails(item)}
-                                className="relative flex items-end shrink-0 group snap-start pl-6"
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="font-display text-[72px] font-extrabold leading-[0.82] tracking-tighter text-neutral-300 dark:text-white/20 select-none tabular-nums absolute left-0 bottom-5 z-0"
-                                >
-                                  {idx + 1}
-                                </span>
-                                <div className="relative z-10 w-[108px] space-y-1 text-left">
-                                  <div className="aspect-[2/3] rounded-xl overflow-hidden shadow-lg ring-1 ring-black/10 dark:ring-white/10">
-                                    <PosterImage
-                                      src={item.poster}
-                                      alt={item.name}
-                                      className="w-full h-full group-hover:scale-[1.04] transition-transform duration-200"
-                                    />
-                                  </div>
-                                  <p className="text-[11px] font-medium truncate">{item.name}</p>
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
-                            {visibleItems.map((item) => (
-                              <button
-                                key={`${item.type}:${item.id}`}
-                                onClick={() => openDetails(item)}
-                                className="w-[112px] shrink-0 text-left space-y-1 group snap-start"
-                              >
-                                <div className="aspect-[2/3] rounded-xl overflow-hidden">
-                                  <PosterImage
-                                    src={item.poster}
-                                    alt={item.name}
-                                    className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                </div>
-                                <p className="text-[11px] font-medium truncate">{item.name}</p>
-                                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
-                                  {[
-                                    !layoutPrefs.hideReleaseDates
-                                      ? extractYear(item.releaseInfo, item.year)
-                                      : '',
-                                    layoutPrefs.showHeroRatings && item.imdbRating
-                                      ? String(item.imdbRating)
-                                      : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                                </p>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* SEARCH TAB */}
-              {stremioTab === 'search' && (
-                <div className="p-3.5 space-y-3">
-                  <form onSubmit={runSearch} className="flex gap-2">
-                    <div className="relative flex-1">
-                      <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
-                      <input
-                        type="text"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search movies or series..."
-                        className="w-full h-9 pl-8 pr-3 rounded-lg bg-neutral-100 dark:bg-[#212121] text-xs outline-none focus:ring-1 focus:ring-[#FF0033]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={searchLoading}
-                      className="h-9 px-3 rounded-lg bg-[#FF0033] hover:bg-[#E0002D] text-white text-xs font-medium shrink-0 disabled:opacity-60"
-                    >
-                      {searchLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Go'}
-                    </button>
-                  </form>
-
-                  {searchErrors.map((msg, i) => (
-                    <p key={i} className="text-[11px] text-[#FF4E45] flex items-start gap-1.5">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                      <span>{msg}</span>
-                    </p>
-                  ))}
-
-                  {!searchLoading && searchSubmitted && searchResults.length === 0 && (
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400 text-center py-6">
-                      No matching titles returned across your addons.
-                    </p>
-                  )}
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {searchResults.map((item) => (
-                      <button
-                        key={`${item.type}:${item.id}`}
-                        onClick={() => openDetails(item)}
-                        className="text-left space-y-1"
-                      >
-                        <div className="aspect-[2/3] rounded-xl overflow-hidden">
-                          <PosterImage src={item.poster} alt={item.name} className="w-full h-full" />
-                        </div>
-                        <p className="text-[11px] font-medium truncate">{item.name}</p>
-                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
-                          {item.type === 'series' ? 'Series' : 'Movie'}
-                          {!layoutPrefs.hideReleaseDates && extractYear(item.releaseInfo, item.year)
-                            ? ` · ${extractYear(item.releaseInfo, item.year)}`
-                            : ''}
-                        </p>
-                      </button>
-                    ))}
-                  </div>
                 </div>
               )}
 
               {/* LIBRARY TAB */}
               {stremioTab === 'library' && (
-                <div className="p-3.5 space-y-4">
-                  <div className="flex items-baseline justify-between">
-                    <h3 className="text-sm font-semibold">Saved library</h3>
-                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
-                      {library.length} item{library.length === 1 ? '' : 's'}
-                    </span>
-                  </div>
-
-                  {library.length === 0 ? (
-                    <div className="py-10 text-center space-y-1.5">
-                      <Bookmark className="h-6 w-6 mx-auto text-neutral-400" />
-                      <p className="text-xs font-medium">Your library is empty</p>
-                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                        Tap My list on the hero or any movie/series to keep it here.
+                activeCollection ? (
+                  <div className="p-3.5 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
+                        {activeCollection.items.length} title
+                        {activeCollection.items.length === 1 ? '' : 's'}
                       </p>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-3 gap-2.5">
-                      {library.map((item) => (
+                      <div className="flex items-center gap-3">
                         <button
-                          key={`${item.type}:${item.id}`}
-                          onClick={() =>
-                            openDetails({
-                              id: item.id,
-                              type: item.type,
-                              name: item.name,
-                              poster: item.poster,
-                              year: item.year,
-                              imdbRating: item.imdbRating,
-                            })
-                          }
-                          className="text-left space-y-1"
+                          onClick={() => {
+                            setRenamingCollection((v) => !v);
+                            setRenameValue(activeCollection.name);
+                          }}
+                          className="text-[11px] font-medium text-[var(--yt-muted)] hover:text-[var(--yt-text)] inline-flex items-center gap-1"
                         >
-                          <div className="aspect-[2/3] rounded-xl overflow-hidden">
-                            <PosterImage src={item.poster} alt={item.name} className="w-full h-full" />
-                          </div>
-                          <p className="text-[11px] font-medium truncate">{item.name}</p>
-                          <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
-                            {item.type === 'series' ? 'Series' : 'Movie'}
-                            {!layoutPrefs.hideReleaseDates && item.year ? ` · ${item.year}` : ''}
-                          </p>
+                          <Pencil className="h-3 w-3" />
+                          Rename
                         </button>
-                      ))}
+                        <button
+                          onClick={() => deleteCollection(activeCollection.id)}
+                          className="text-[11px] font-medium text-[#FF4E45] hover:underline inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      </div>
                     </div>
-                  )}
 
-                  <div className="pt-2 border-t border-neutral-200 dark:border-white/10 flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
-                    <span>Watched episodes & movies</span>
-                    <span className="tabular-nums font-medium text-neutral-800 dark:text-neutral-200">
-                      {Object.values(watchedIds).filter(Boolean).length}
-                    </span>
+                    {renamingCollection && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          renameCollection(activeCollection.id, renameValue);
+                        }}
+                        className="flex gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          maxLength={40}
+                          className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--yt-surface)] text-[11.5px] outline-none focus:ring-1 focus:ring-[var(--yt-accent)]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!renameValue.trim()}
+                          className="h-8 px-3 rounded-lg bg-[var(--yt-accent)] text-white text-[11px] font-medium disabled:opacity-50"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    )}
+
+                    <label className="flex items-center justify-between gap-2 text-[11.5px] py-1.5 px-2.5 rounded-lg bg-[var(--yt-surface)] cursor-pointer">
+                      <span>Show as row on Home</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activeCollection.showOnHome)}
+                        onChange={() => toggleCollectionHome(activeCollection.id)}
+                        className="accent-[var(--yt-accent)] h-3.5 w-3.5"
+                      />
+                    </label>
+
+                    {activeCollection.items.length === 0 ? (
+                      <div className="py-8 text-center space-y-1">
+                        <Folder className="h-5 w-5 mx-auto text-neutral-400" />
+                        <p className="text-xs font-medium">Collection is empty</p>
+                        <p className="text-[11px] text-[var(--yt-muted)]">
+                          Open any title and tap the folder icon to add it here.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2.5">
+                        {activeCollection.items.map((item) => (
+                          <div key={`${item.type}:${item.id}`} className="relative space-y-1 group">
+                            <button
+                              onClick={() =>
+                                openDetails({
+                                  id: item.id,
+                                  type: item.type,
+                                  name: item.name,
+                                  poster: item.poster,
+                                  year: item.year,
+                                  imdbRating: item.imdbRating,
+                                })
+                              }
+                              className="w-full text-left space-y-1"
+                            >
+                              <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                <PosterImage
+                                  src={item.poster}
+                                  alt={item.name}
+                                  className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            </button>
+                            <button
+                              onClick={() => toggleItemInCollection(activeCollection.id, item)}
+                              aria-label={`Remove ${item.name} from ${activeCollection.name}`}
+                              className="absolute top-1 right-1 h-5 w-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-90 hover:bg-[var(--yt-accent)] transition-colors"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Quick add from saved library */}
+                    {library.some(
+                      (li) => !activeCollection.items.some((ci) => ci.id === li.id && ci.type === li.type)
+                    ) && (
+                      <div className="pt-3 border-t border-[var(--yt-border)] space-y-2">
+                        <h4 className="text-[12px] font-semibold">Add from library</h4>
+                        <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                          {library
+                            .filter(
+                              (li) =>
+                                !activeCollection.items.some((ci) => ci.id === li.id && ci.type === li.type)
+                            )
+                            .map((li) => (
+                              <button
+                                key={`add-${li.type}:${li.id}`}
+                                onClick={() => toggleItemInCollection(activeCollection.id, li)}
+                                className="w-[74px] shrink-0 text-left space-y-1 group"
+                              >
+                                <div className="relative aspect-[2/3] rounded-md overflow-hidden bg-[var(--yt-surface)]">
+                                  <PosterImage src={li.poster} alt={li.name} className="w-full h-full" />
+                                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                                    <Plus className="h-4 w-4 text-white" />
+                                  </div>
+                                </div>
+                                <p className="text-[10px] truncate">{li.name}</p>
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
+                ) : (
+                  <div className="py-3.5 space-y-5">
+                    {/* Top Row: Continue watching (live progress, or layout preview before addons connect) */}
+                    {(progressList.length > 0 || addons.length === 0) && (
+                      <div className="space-y-2">
+                        <h3 className="px-3.5 text-[13px] font-semibold tracking-tight">
+                          Continue watching
+                        </h3>
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {progressList.length > 0
+                            ? progressList.map((entry) => {
+                                const pct =
+                                  entry.durationSec > 0
+                                    ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100))
+                                    : 10;
+                                return (
+                                  <button
+                                    key={entry.videoId}
+                                    onClick={() =>
+                                      openDetails({
+                                        id: entry.metaId,
+                                        type: entry.type,
+                                        name: entry.name,
+                                        poster: entry.poster,
+                                      })
+                                    }
+                                    className="w-[152px] shrink-0 text-left space-y-1 group snap-start"
+                                  >
+                                    <div className="relative aspect-video rounded-lg overflow-hidden bg-neutral-900">
+                                      <PosterImage
+                                        src={entry.poster}
+                                        alt={entry.name}
+                                        className="w-full h-full object-center group-hover:scale-[1.03] transition-transform duration-200"
+                                      />
+                                      <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/25">
+                                        <div className="h-full bg-[var(--yt-accent)]" style={{ width: `${pct}%` }} />
+                                      </div>
+                                    </div>
+                                    <p className="text-[11px] font-medium truncate">{entry.name}</p>
+                                  </button>
+                                );
+                              })
+                            : PREVIEW_SHOWCASE_ITEMS.slice(0, 3).map((item) => (
+                                <button
+                                  key={`cw-${item.id}`}
+                                  onClick={() => installAddon(PUBLIC_SUGGESTED_ADDONS[0].url)}
+                                  className="w-[152px] shrink-0 text-left space-y-1 group snap-start"
+                                >
+                                  <div className="relative aspect-video rounded-lg overflow-hidden bg-neutral-900">
+                                    <PosterImage
+                                      src={item.background || item.poster}
+                                      alt={item.name}
+                                      className="w-full h-full object-center group-hover:scale-[1.03] transition-transform duration-200"
+                                    />
+                                    <div className="absolute bottom-0 inset-x-0 h-[2px] bg-white/25">
+                                      <div
+                                        className="h-full bg-[var(--yt-accent)]"
+                                        style={{ width: `${item.progressPct ?? 45}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                  <p className="text-[11px] font-medium truncate">{item.name}</p>
+                                </button>
+                              ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Collections Row */}
+                    <div className="space-y-2">
+                      <div className="px-3.5 flex items-center justify-between gap-2">
+                        <h3 className="text-[13px] font-semibold tracking-tight">Collections</h3>
+                        <button
+                          onClick={() => {
+                            setCreatingCollection((v) => !v);
+                            setNewCollectionName('');
+                          }}
+                          className="text-[11px] font-medium text-[var(--yt-accent)] hover:underline inline-flex items-center gap-0.5"
+                        >
+                          <Plus className="h-3 w-3" />
+                          New
+                        </button>
+                      </div>
+
+                      {creatingCollection && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (createCollection(newCollectionName)) {
+                              setNewCollectionName('');
+                              setCreatingCollection(false);
+                            }
+                          }}
+                          className="px-3.5 flex gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={newCollectionName}
+                            onChange={(e) => setNewCollectionName(e.target.value)}
+                            placeholder="Collection name"
+                            maxLength={40}
+                            className="flex-1 h-8 px-2.5 rounded-lg bg-[var(--yt-surface)] text-[11.5px] outline-none focus:ring-1 focus:ring-[var(--yt-accent)]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!newCollectionName.trim()}
+                            className="h-8 px-3 rounded-lg bg-[var(--yt-accent)] text-white text-[11px] font-medium disabled:opacity-50"
+                          >
+                            Add
+                          </button>
+                        </form>
+                      )}
+
+                      {collections.length > 0 ? (
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {collections.map((col) => {
+                            const cover = col.items[0]?.poster;
+                            return (
+                              <button
+                                key={col.id}
+                                onClick={() => setActiveCollectionId(col.id)}
+                                className="w-[132px] shrink-0 text-left space-y-1 group snap-start"
+                              >
+                                <div className="relative h-[74px] rounded-lg overflow-hidden bg-[var(--yt-surface)] border border-[var(--yt-border)] flex items-center justify-center">
+                                  {cover ? (
+                                    <>
+                                      <PosterImage
+                                        src={cover}
+                                        alt={col.name}
+                                        className="w-full h-full object-center group-hover:scale-[1.03] transition-transform duration-200"
+                                      />
+                                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
+                                    </>
+                                  ) : (
+                                    <Folder className="h-5 w-5 text-neutral-400" />
+                                  )}
+                                  <span
+                                    className={`absolute bottom-1.5 right-2 text-[10px] font-medium tabular-nums ${
+                                      cover ? 'text-white/90' : 'text-[var(--yt-muted)]'
+                                    }`}
+                                  >
+                                    {col.items.length}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] font-medium truncate">{col.name}</p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : addons.length === 0 ? (
+                        <div className="flex gap-2.5 overflow-x-auto no-scrollbar px-3.5 snap-x snap-mandatory">
+                          {[
+                            { id: 'pv-watch', name: 'Watchlist', count: 2, cover: PREVIEW_SHOWCASE_ITEMS[0].poster },
+                            { id: 'pv-scifi', name: 'Sci-Fi', count: 2, cover: PREVIEW_SHOWCASE_ITEMS[1].poster },
+                            { id: 'pv-night', name: 'Late night', count: 1, cover: PREVIEW_SHOWCASE_ITEMS[2].poster },
+                          ].map((pv) => (
+                            <button
+                              key={pv.id}
+                              onClick={() => {
+                                setCreatingCollection(true);
+                                setNewCollectionName(pv.name);
+                              }}
+                              className="w-[132px] shrink-0 text-left space-y-1 group snap-start"
+                            >
+                              <div className="relative h-[74px] rounded-lg overflow-hidden bg-neutral-900 border border-[var(--yt-border)]">
+                                <PosterImage
+                                  src={pv.cover}
+                                  alt={pv.name}
+                                  className="w-full h-full object-center group-hover:scale-[1.03] transition-transform duration-200 opacity-85"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
+                                <span className="absolute bottom-1.5 right-2 text-[10px] font-medium text-white/90 tabular-nums">
+                                  {pv.count}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{pv.name}</p>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="px-3.5 text-[11px] text-[var(--yt-muted)]">
+                          No collections yet. Tap + New to group saved titles.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="px-3.5 space-y-3">
+                      <div className="flex items-baseline justify-between">
+                        <h3 className="text-[13px] font-semibold tracking-tight">Saved library</h3>
+                        <span className="text-[11px] text-[var(--yt-muted)] tabular-nums">
+                          {library.length} item{library.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+
+                      {library.length === 0 ? (
+                        <div className="py-8 text-center space-y-1.5">
+                          <Bookmark className="h-5 w-5 mx-auto text-neutral-400" />
+                          <p className="text-xs font-medium">Your library is empty</p>
+                          <p className="text-[11px] text-[var(--yt-muted)]">
+                            Tap the bookmark icon on any title to keep it here.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-3 gap-2.5">
+                          {library.map((item) => (
+                            <button
+                              key={`${item.type}:${item.id}`}
+                              onClick={() =>
+                                openDetails({
+                                  id: item.id,
+                                  type: item.type,
+                                  name: item.name,
+                                  poster: item.poster,
+                                  year: item.year,
+                                  imdbRating: item.imdbRating,
+                                })
+                              }
+                              className="text-left space-y-1 group"
+                            >
+                              <div className="aspect-[2/3] rounded-lg overflow-hidden bg-[var(--yt-surface)]">
+                                <PosterImage
+                                  src={item.poster}
+                                  alt={item.name}
+                                  className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
+                                />
+                              </div>
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              <p className="text-[10px] text-[var(--yt-muted)] truncate">
+                                {item.type === 'series' ? 'Series' : 'Movie'}
+                                {!layoutPrefs.hideReleaseDates && item.year ? ` · ${item.year}` : ''}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-2 border-t border-[var(--yt-border)] flex items-center justify-between text-[11px] text-[var(--yt-muted)]">
+                        <span>Watched episodes & movies</span>
+                        <span className="tabular-nums font-medium text-[var(--yt-text)]">
+                          {Object.values(watchedIds).filter(Boolean).length}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )
               )}
 
-              {/* ADDONS TAB */}
-              {stremioTab === 'addons' && (
+              {/* SETTINGS TAB (Appearance, Home layout, Playback & Subtitles, Addons, Data) */}
+              {stremioTab === 'settings' && (
                 <div className="p-3.5 space-y-4">
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-semibold">Install addon</h3>
+                  {/* Appearance */}
+                  <div className="space-y-2.5">
+                    <h3 className="text-[12.5px] font-semibold tracking-tight">Appearance</h3>
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] text-[var(--yt-muted)]">
+                        YouTube theme (Morphe sync)
+                      </p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(
+                          [
+                            { id: 'youtube', label: 'YouTube' },
+                            { id: 'amoled', label: 'AMOLED' },
+                            { id: 'material-you', label: 'Material' },
+                            { id: 'catppuccin', label: 'Mocha' },
+                          ] as const
+                        ).map((preset) => (
+                          <button
+                            key={preset.id}
+                            onClick={() => setLayoutPrefs((p) => ({ ...p, hostTheme: preset.id }))}
+                            className={`h-8 rounded-lg text-[11px] font-medium transition-colors ${
+                              (layoutPrefs.hostTheme || 'youtube') === preset.id
+                                ? 'bg-[var(--yt-accent)] text-white'
+                                : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs">Poster size</span>
+                      <div className="flex gap-1 p-0.5 rounded-lg bg-[var(--yt-surface)]">
+                        {(
+                          [
+                            { id: 'compact', label: 'Compact' },
+                            { id: 'normal', label: 'Normal' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            onClick={() => setLayoutPrefs((p) => ({ ...p, posterSize: opt.id }))}
+                            className={`h-6.5 px-2.5 rounded-md text-[11px] font-medium transition-colors ${
+                              (layoutPrefs.posterSize || 'normal') === opt.id
+                                ? 'bg-[var(--yt-accent)] text-white'
+                                : 'text-[var(--yt-muted)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Home & Layout */}
+                  <div className="space-y-2.5 pt-3 border-t border-[var(--yt-border)]">
+                    <h3 className="text-[12.5px] font-semibold tracking-tight">Home & Layout</h3>
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] text-[var(--yt-muted)]">Shelf rows per catalog</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {([1, 2, 3, 4] as const).map((n) => (
+                          <button
+                            key={n}
+                            onClick={() => setLayoutPrefs((p) => ({ ...p, shelfRows: n }))}
+                            className={`h-8 rounded-lg text-[11px] font-medium tabular-nums transition-colors ${
+                              layoutPrefs.shelfRows === n
+                                ? 'bg-[var(--yt-accent)] text-white'
+                                : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
+                            }`}
+                          >
+                            {n} row{n === 1 ? '' : 's'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-2 pt-0.5 text-xs">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Show hero ratings</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.showHeroRatings}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, showHeroRatings: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Hide release dates</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.hideReleaseDates}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, hideReleaseDates: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Hide watched titles</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(layoutPrefs.hideWatched)}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, hideWatched: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Hero trailer autoplay</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.heroTrailerAutoplay}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, heroTrailerAutoplay: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Start trailer with sound</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.heroStartWithSound}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            setLayoutPrefs((p) => ({ ...p, heroStartWithSound: val }));
+                            setHeroMuted(!val);
+                          }}
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Playback */}
+                  <div className="space-y-2.5 pt-3 border-t border-[var(--yt-border)]">
+                    <h3 className="text-[12.5px] font-semibold tracking-tight">Playback</h3>
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] text-[var(--yt-muted)]">Stream sorting</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'quality', label: 'Quality' },
+                            { id: 'size', label: 'Smallest' },
+                            { id: 'addon', label: 'Addon order' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            onClick={() => setLayoutPrefs((p) => ({ ...p, streamSort: opt.id }))}
+                            className={`h-7.5 rounded-lg text-[10.5px] font-medium transition-colors ${
+                              (layoutPrefs.streamSort || 'quality') === opt.id
+                                ? 'bg-[var(--yt-accent)] text-white'
+                                : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 text-xs">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Auto-play next episode</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.autoplayNext ?? true}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, autoplayNext: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Remember watch progress</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.rememberProgress ?? true}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, rememberProgress: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--yt-muted)] pt-0.5">
+                        <span>Skip torrent/P2P links</span>
+                        <span className="font-medium text-[var(--yt-text)]">Always on</span>
+                      </div>
+                    </div>
+                    <p className="text-[10.5px] text-[var(--yt-muted)]">
+                      Subtitles (CC) and playback speed are controlled inside the player overlay.
+                    </p>
+                  </div>
+
+                  {/* Addons */}
+                  <div className="space-y-2.5 pt-3 border-t border-[var(--yt-border)]">
+                    <h3 className="text-[12.5px] font-semibold tracking-tight">Addons & Sources</h3>
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -1387,21 +2242,21 @@ export function MobilePreview({
                         value={manifestInput}
                         onChange={(e) => setManifestInput(e.target.value)}
                         placeholder="https://.../manifest.json"
-                        className="flex-1 h-9 px-3 rounded-lg bg-neutral-100 dark:bg-[#212121] text-xs outline-none focus:ring-1 focus:ring-[#FF0033] font-mono"
+                        className="flex-1 h-9 px-3 rounded-lg bg-[var(--yt-surface)] text-xs outline-none focus:ring-1 focus:ring-[var(--yt-accent)] font-mono"
                       />
                       <button
                         type="submit"
                         disabled={installingAddon || !manifestInput.trim()}
-                        className="h-9 px-3 rounded-lg bg-[#FF0033] hover:bg-[#E0002D] text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                        className="h-9 px-3 rounded-lg bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-medium shrink-0 disabled:opacity-50"
                       >
                         {installingAddon ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Add'}
                       </button>
                     </form>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    <p className="text-[11px] text-[var(--yt-muted)] leading-relaxed">
                       Links stay saved locally and secret keys are masked. The preview proxy never logs manifest URLs.
                     </p>
                     {addonInstallError && (
-                      <div className="p-2.5 rounded-lg bg-[#FF0033]/10 text-[#FF4E45] text-[11px] flex items-start gap-2">
+                      <div className="p-2.5 rounded-lg bg-[var(--yt-accent)]/10 text-[#FF4E45] text-[11px] flex items-start gap-2">
                         <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                         <span>{addonInstallError}</span>
                       </div>
@@ -1410,7 +2265,7 @@ export function MobilePreview({
 
                   {/* Quick Official Public Addons */}
                   <div className="space-y-2">
-                    <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                    <p className="text-[11px] font-medium text-[var(--yt-muted)]">
                       Official public addons
                     </p>
                     {PUBLIC_SUGGESTED_ADDONS.map((sug) => {
@@ -1418,11 +2273,11 @@ export function MobilePreview({
                       return (
                         <div
                           key={sug.url}
-                          className="p-2.5 rounded-lg bg-neutral-100 dark:bg-[#1A1A1A] flex items-center justify-between gap-2"
+                          className="p-2.5 rounded-lg bg-[var(--yt-surface)] flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
                             <p className="text-xs font-semibold truncate">{sug.name}</p>
-                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                            <p className="text-[10px] text-[var(--yt-muted)] truncate">
                               {sug.role}
                             </p>
                           </div>
@@ -1431,7 +2286,7 @@ export function MobilePreview({
                             disabled={already || installingAddon}
                             className={`h-7 px-2.5 rounded-md text-[11px] font-medium shrink-0 transition-colors ${
                               already
-                                ? 'bg-neutral-200 dark:bg-white/10 text-neutral-500 dark:text-neutral-400'
+                                ? 'bg-[var(--yt-surface-2)] text-[var(--yt-muted)]'
                                 : 'bg-neutral-900 text-white dark:bg-white dark:text-[#0F0F0F]'
                             }`}
                           >
@@ -1444,11 +2299,11 @@ export function MobilePreview({
 
                   {/* Installed List */}
                   <div className="space-y-2">
-                    <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                    <p className="text-[11px] font-medium text-[var(--yt-muted)]">
                       Installed ({addons.length})
                     </p>
                     {addons.length === 0 && (
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400 py-2">
+                      <p className="text-xs text-[var(--yt-muted)] py-2">
                         No addons installed yet.
                       </p>
                     )}
@@ -1461,17 +2316,17 @@ export function MobilePreview({
                       return (
                         <div
                           key={addon.manifestUrl}
-                          className="p-3 rounded-lg border border-neutral-200 dark:border-white/10 space-y-1.5"
+                          className="p-3 rounded-lg border border-[var(--yt-border)] space-y-1.5"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <p className="text-xs font-semibold truncate">
                                 {addon.manifest.name}{' '}
-                                <span className="font-normal text-neutral-500 dark:text-neutral-400">
+                                <span className="font-normal text-[var(--yt-muted)]">
                                   v{addon.manifest.version}
                                 </span>
                               </p>
-                              <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                              <p className="text-[10px] text-[var(--yt-muted)] truncate">
                                 {resNames || 'catalog'}
                               </p>
                             </div>
@@ -1495,18 +2350,69 @@ export function MobilePreview({
                               <button
                                 onClick={() => removeAddon(addon.manifestUrl)}
                                 aria-label={`Remove ${addon.manifest.name}`}
-                                className="h-7 w-7 rounded-md flex items-center justify-center hover:bg-[#FF0033]/15 text-[#FF4E45]"
+                                className="h-7 w-7 rounded-md flex items-center justify-center hover:bg-[var(--yt-accent)]/15 text-[#FF4E45]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </div>
-                          <p className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 break-all">
+                          <p className="text-[10px] font-mono text-[var(--yt-muted)] break-all">
                             {isRevealed ? addon.manifestUrl : redactManifestUrl(addon.manifestUrl)}
                           </p>
                         </div>
                       );
                     })}
+                  </div>
+
+                  {/* Data & Storage */}
+                  <div className="space-y-2 pt-3 border-t border-[var(--yt-border)]">
+                    <h3 className="text-[12.5px] font-semibold tracking-tight">Data & Storage</h3>
+                    {settingsNotice && (
+                      <p className="text-[11px] font-medium text-[var(--yt-accent)]">
+                        {settingsNotice}
+                      </p>
+                    )}
+                    <button
+                      onClick={exportBackupJson}
+                      className="w-full h-8.5 px-3 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-xs font-medium flex items-center justify-between transition-colors"
+                    >
+                      <span>Export backup (JSON)</span>
+                      <Download className="h-3.5 w-3.5 text-[var(--yt-muted)]" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        onProgressChange([]);
+                        showNotice('Continue watching cleared');
+                      }}
+                      className="w-full h-8.5 px-3 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-xs font-medium flex items-center justify-between transition-colors"
+                    >
+                      <span>Clear continue watching</span>
+                      <span className="text-[10.5px] text-[var(--yt-muted)] tabular-nums">
+                        {progressList.length}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        onWatchedChange({});
+                        showNotice('Watched history cleared');
+                      }}
+                      className="w-full h-8.5 px-3 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-xs font-medium flex items-center justify-between transition-colors"
+                    >
+                      <span>Clear watched history</span>
+                      <span className="text-[10.5px] text-[var(--yt-muted)] tabular-nums">
+                        {Object.values(watchedIds).filter(Boolean).length}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setLayoutPrefs(DEFAULT_NUVIO_LAYOUT);
+                        setHeroMuted(true);
+                        showNotice('Settings reset to defaults');
+                      }}
+                      className="w-full h-8.5 px-3 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-accent)]/15 text-xs font-medium text-[#FF4E45] text-left transition-colors"
+                    >
+                      Reset settings to defaults
+                    </button>
                   </div>
                 </div>
               )}
@@ -1522,7 +2428,7 @@ export function MobilePreview({
                 </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <h2 className="text-[15px] font-bold leading-snug">{activeMeta.name}</h2>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
                     {[
                       activeMeta.type === 'series' ? 'Series' : 'Movie',
                       !layoutPrefs.hideReleaseDates
@@ -1534,7 +2440,7 @@ export function MobilePreview({
                       .join(' · ')}
                   </p>
                   {activeMeta.genres && activeMeta.genres.length > 0 && (
-                    <p className="text-[11px] text-neutral-600 dark:text-neutral-300">
+                    <p className="text-[11px] text-[var(--yt-muted)]">
                       {activeMeta.genres.slice(0, 3).join(' · ')}
                     </p>
                   )}
@@ -1544,20 +2450,30 @@ export function MobilePreview({
                       className={`h-8 px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1 transition-colors ${
                         isSaved
                           ? 'bg-neutral-900 text-white dark:bg-white dark:text-[#0F0F0F]'
-                          : 'bg-neutral-100 dark:bg-[#212121] text-neutral-800 dark:text-neutral-200'
+                          : 'bg-[var(--yt-surface)] text-[var(--yt-text)]'
                       }`}
                     >
                       <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`} />
                       {isSaved ? 'Saved' : 'Save'}
                     </button>
+                    <button
+                      onClick={() => {
+                        setSheetCollectionName('');
+                        setShowCollectionSheet(true);
+                      }}
+                      aria-label="Add to collection"
+                      className="h-8 w-8 rounded-lg bg-[var(--yt-surface)] text-[var(--yt-text)] flex items-center justify-center hover:bg-neutral-200 dark:hover:bg-[#2C2C2C] transition-colors shrink-0"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                    </button>
                     {activeMeta.type === 'movie' && (
                       <button
                         onClick={() => toggleWatched(activeMeta.id)}
-                        className="h-8 px-2.5 rounded-lg bg-neutral-100 dark:bg-[#212121] text-[11px] font-medium flex items-center gap-1"
+                        className="h-8 px-2.5 rounded-lg bg-[var(--yt-surface)] text-[11px] font-medium flex items-center gap-1"
                       >
                         <Check
                           className={`h-3.5 w-3.5 ${
-                            watchedIds[activeMeta.id] ? 'text-[#FF0033]' : 'opacity-40'
+                            watchedIds[activeMeta.id] ? 'text-[var(--yt-accent)]' : 'opacity-40'
                           }`}
                         />
                         {watchedIds[activeMeta.id] ? 'Watched' : 'Mark'}
@@ -1579,14 +2495,14 @@ export function MobilePreview({
               )}
 
               {activeMeta.description && (
-                <p className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                <p className="text-xs text-[var(--yt-text)] leading-relaxed">
                   {activeMeta.description}
                 </p>
               )}
 
               {activeMeta.cast && activeMeta.cast.length > 0 && (
-                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                  <span className="font-medium text-neutral-800 dark:text-neutral-200">Cast: </span>
+                <p className="text-[11px] text-[var(--yt-muted)] leading-relaxed">
+                  <span className="font-medium text-[var(--yt-text)]">Cast: </span>
                   {activeMeta.cast.slice(0, 5).join(', ')}
                 </p>
               )}
@@ -1594,7 +2510,7 @@ export function MobilePreview({
               {activeMeta.type === 'movie' && (
                 <button
                   onClick={() => openStreamPicker(activeMeta.id, activeMeta.name)}
-                  className="w-full h-10 rounded-xl bg-[#FF0033] hover:bg-[#E0002D] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full h-10 rounded-xl bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Play className="h-3.5 w-3.5 fill-white" />
                   Find HTTP streams
@@ -1611,7 +2527,7 @@ export function MobilePreview({
                         className={`h-7 px-3 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 ${
                           selectedSeason === s
                             ? 'bg-neutral-900 text-white dark:bg-white dark:text-[#0F0F0F]'
-                            : 'bg-neutral-100 dark:bg-[#212121] text-neutral-600 dark:text-neutral-300'
+                            : 'bg-[var(--yt-surface)] text-[var(--yt-muted)]'
                         }`}
                       >
                         {s === 0 ? 'Specials' : `Season ${s}`}
@@ -1641,7 +2557,7 @@ export function MobilePreview({
                               {epNum}. {epTitle}
                             </p>
                             {prog && (
-                              <p className="text-[10px] text-[#FF0033] tabular-nums">
+                              <p className="text-[10px] text-[var(--yt-accent)] tabular-nums">
                                 Resume at {formatTimeSec(prog.positionSec)}
                               </p>
                             )}
@@ -1651,8 +2567,8 @@ export function MobilePreview({
                             aria-label="Toggle episode watched"
                             className={`h-7 w-7 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                               isWatched
-                                ? 'bg-[#FF0033]/15 text-[#FF0033]'
-                                : 'bg-neutral-100 dark:bg-[#212121] text-neutral-400'
+                                ? 'bg-[var(--yt-accent)]/15 text-[var(--yt-accent)]'
+                                : 'bg-[var(--yt-surface)] text-neutral-400'
                             }`}
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -1667,90 +2583,82 @@ export function MobilePreview({
           )}
         </div>
 
-        {/* NuvioMobile-Enhanced Layout Settings Bottom Sheet */}
-        {showLayoutSheet && (
+        {/* Add to Collection Bottom Sheet */}
+        {showCollectionSheet && activeMeta && (
           <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55">
-            <div className="rounded-t-2xl bg-white dark:bg-[#1A1A1A] p-4 space-y-4 animate-sheet-up">
+            <div className="rounded-t-2xl bg-[var(--yt-surface)] text-[var(--yt-text)] border-t border-[var(--yt-border)] p-4 space-y-3 animate-sheet-up">
               <div className="flex items-center justify-between">
-                <p className="text-sm font-semibold">Home layout</p>
+                <p className="text-sm font-semibold">Add to collection</p>
                 <button
-                  onClick={() => setShowLayoutSheet(false)}
-                  aria-label="Close layout settings"
+                  onClick={() => setShowCollectionSheet(false)}
+                  aria-label="Close collection picker"
                   className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-white/10"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-neutral-600 dark:text-neutral-300">
-                  Shelf rows per catalog (1–4)
-                </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {([1, 2, 3, 4] as const).map((n) => (
-                    <button
-                      key={n}
-                      onClick={() => setLayoutPrefs((p) => ({ ...p, shelfRows: n }))}
-                      className={`h-9 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
-                        layoutPrefs.shelfRows === n
-                          ? 'bg-[#FF0033] text-white'
-                          : 'bg-neutral-100 dark:bg-[#262626]'
-                      }`}
-                    >
-                      {n} row{n === 1 ? '' : 's'}
-                    </button>
-                  ))}
+              {collections.length > 0 && (
+                <div className="space-y-1 max-h-44 overflow-y-auto thin-scrollbar">
+                  {collections.map((col) => {
+                    const included = col.items.some(
+                      (i) => i.id === activeMeta.id && i.type === activeMeta.type
+                    );
+                    return (
+                      <button
+                        key={col.id}
+                        onClick={() => toggleItemInCollection(col.id, activeMeta)}
+                        className="w-full h-10 px-2.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/5 flex items-center justify-between gap-2 text-left transition-colors"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Folder className="h-4 w-4 text-neutral-400 shrink-0" />
+                          <span className="text-xs font-medium truncate">{col.name}</span>
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          <span className="text-[10px] text-neutral-500 tabular-nums">
+                            {col.items.length}
+                          </span>
+                          <span
+                            className={`h-4 w-4 rounded flex items-center justify-center border ${
+                              included
+                                ? 'bg-[var(--yt-accent)] border-[var(--yt-accent)] text-white'
+                                : 'border-neutral-300 dark:border-white/20'
+                            }`}
+                          >
+                            {included && <Check className="h-3 w-3" />}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
+              )}
 
-              <div className="space-y-2.5 text-xs">
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Show hero ratings</span>
-                  <input
-                    type="checkbox"
-                    checked={layoutPrefs.showHeroRatings}
-                    onChange={(e) =>
-                      setLayoutPrefs((p) => ({ ...p, showHeroRatings: e.target.checked }))
-                    }
-                    className="accent-[#FF0033] h-4 w-4"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Hide release dates</span>
-                  <input
-                    type="checkbox"
-                    checked={layoutPrefs.hideReleaseDates}
-                    onChange={(e) =>
-                      setLayoutPrefs((p) => ({ ...p, hideReleaseDates: e.target.checked }))
-                    }
-                    className="accent-[#FF0033] h-4 w-4"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Hero trailer autoplay</span>
-                  <input
-                    type="checkbox"
-                    checked={layoutPrefs.heroTrailerAutoplay}
-                    onChange={(e) =>
-                      setLayoutPrefs((p) => ({ ...p, heroTrailerAutoplay: e.target.checked }))
-                    }
-                    className="accent-[#FF0033] h-4 w-4"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Start trailer with sound</span>
-                  <input
-                    type="checkbox"
-                    checked={layoutPrefs.heroStartWithSound}
-                    onChange={(e) => {
-                      const val = e.target.checked;
-                      setLayoutPrefs((p) => ({ ...p, heroStartWithSound: val }));
-                      setHeroMuted(!val);
-                    }}
-                    className="accent-[#FF0033] h-4 w-4"
-                  />
-                </label>
-              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (createCollection(sheetCollectionName, activeMeta)) {
+                    setSheetCollectionName('');
+                  }
+                }}
+                className="flex gap-1.5 pt-1 border-t border-[var(--yt-border)]"
+              >
+                <input
+                  type="text"
+                  value={sheetCollectionName}
+                  onChange={(e) => setSheetCollectionName(e.target.value)}
+                  placeholder="New collection name"
+                  maxLength={40}
+                  className="flex-1 h-9 px-3 rounded-lg bg-[var(--yt-surface-2)] text-xs outline-none focus:ring-1 focus:ring-[var(--yt-accent)]"
+                />
+                <button
+                  type="submit"
+                  disabled={!sheetCollectionName.trim()}
+                  className="h-9 px-3 rounded-lg bg-[var(--yt-accent)] text-white text-xs font-medium disabled:opacity-50"
+                >
+                  Create
+                </button>
+              </form>
             </div>
           </div>
         )}
@@ -1758,11 +2666,11 @@ export function MobilePreview({
         {/* Stream Picker Bottom Sheet */}
         {streamSheetTarget && (
           <div className="absolute inset-0 z-40 flex flex-col justify-end bg-black/55">
-            <div className="max-h-[72%] rounded-t-2xl bg-white dark:bg-[#1A1A1A] flex flex-col animate-sheet-up">
-              <div className="px-4 py-3 border-b border-neutral-200 dark:border-white/10 flex items-center justify-between gap-2">
+            <div className="max-h-[72%] rounded-t-2xl bg-[var(--yt-surface)] text-[var(--yt-text)] border-t border-[var(--yt-border)] flex flex-col animate-sheet-up">
+              <div className="px-4 py-3 border-b border-[var(--yt-border)] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold truncate">Select HTTP stream</p>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                  <p className="text-[11px] text-[var(--yt-muted)] truncate">
                     {streamSheetTarget.label}
                   </p>
                 </div>
@@ -1783,9 +2691,9 @@ export function MobilePreview({
                 )}
 
                 {!streamsLoading && !hasStreamAddon && (
-                  <div className="p-3 rounded-lg bg-neutral-100 dark:bg-[#242424] text-xs space-y-1.5">
+                  <div className="p-3 rounded-lg bg-[var(--yt-surface-2)] text-xs space-y-1.5">
                     <p className="font-medium">No stream addon installed yet</p>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                    <p className="text-[11px] text-[var(--yt-muted)] leading-relaxed">
                       Cinemeta provides catalogs and metadata only. Install your own Stremio HTTP or debrid addon manifest URL in the Addons tab to list playable direct links.
                     </p>
                   </div>
@@ -1804,7 +2712,7 @@ export function MobilePreview({
                   <div className="py-5 text-center space-y-1">
                     <p className="text-xs font-medium">No direct HTTP streams available</p>
                     {skippedTorrents > 0 && (
-                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                      <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
                         {skippedTorrents} torrent/P2P result{skippedTorrents === 1 ? '' : 's'} filtered out.
                       </p>
                     )}
@@ -1812,26 +2720,26 @@ export function MobilePreview({
                 )}
 
                 {!streamsLoading && skippedTorrents > 0 && streams.length > 0 && (
-                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 tabular-nums px-1">
+                  <p className="text-[10px] text-[var(--yt-muted)] tabular-nums px-1">
                     Showing direct HTTP/debrid only · {skippedTorrents} torrent link
                     {skippedTorrents === 1 ? '' : 's'} skipped
                   </p>
                 )}
 
-                {streams.map((st, idx) => (
+                {sortedStreams.map((st, idx) => (
                   <button
                     key={`${st.addonId}:${idx}`}
                     onClick={() => startPlayback(st)}
-                    className="w-full p-3 rounded-lg border border-neutral-200 dark:border-white/10 hover:bg-neutral-50 dark:hover:bg-[#242424] text-left space-y-1 transition-colors"
+                    className="w-full p-3 rounded-lg border border-[var(--yt-border)] hover:bg-[var(--yt-surface-2)] text-left space-y-1 transition-colors"
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-[#FF0033]">{st.quality}</span>
-                      <span className="text-neutral-500 dark:text-neutral-400 truncate tabular-nums">
+                      <span className="font-semibold text-[var(--yt-accent)]">{st.quality}</span>
+                      <span className="text-[var(--yt-muted)] truncate tabular-nums">
                         {st.addonName}
                         {st.sizeLabel ? ` · ${st.sizeLabel}` : ''}
                       </span>
                     </div>
-                    <p className="text-xs text-neutral-800 dark:text-neutral-200 line-clamp-2 leading-snug">
+                    <p className="text-xs text-[var(--yt-text)] line-clamp-2 leading-snug">
                       {st.title}
                     </p>
                   </button>
@@ -1853,6 +2761,8 @@ export function MobilePreview({
             subtitlesLoading={subtitlesLoading}
             hasNextEpisode={Boolean(nextEpisode)}
             nextEpisodeTitle={nextEpisode?.title || nextEpisode?.name}
+            reuseHostOverlay={patchConfig.reuseHostOverlay}
+            hostPlayerReuse={patchConfig.playerMode === 'native-host-reuse'}
             onProgress={handleSaveProgress}
             onEnded={() => toggleWatched(activePlayback.videoId)}
             onNextEpisode={() => {
@@ -1873,7 +2783,7 @@ export function MobilePreview({
 
         {/* BOTTOM NAVIGATION BAR (YouTube bar when on YouTube, Nuvio bar inside Nuvio) */}
         {hostView !== 'stremio' ? (
-          <div className="h-14 border-t border-neutral-200 dark:border-white/10 bg-white dark:bg-[#0F0F0F] px-2 flex items-center justify-around shrink-0">
+          <div className="h-14 border-t border-[var(--yt-border)] bg-[var(--yt-bg)] px-2 flex items-center justify-around shrink-0">
             <button
               onClick={() => {
                 setHostView('youtube-home');
@@ -1881,8 +2791,8 @@ export function MobilePreview({
               }}
               className={`flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium ${
                 hostView === 'youtube-home'
-                  ? 'text-neutral-900 dark:text-white'
-                  : 'text-neutral-500 dark:text-neutral-400'
+                  ? 'text-[var(--yt-text)]'
+                  : 'text-[var(--yt-muted)]'
               }`}
             >
               <Home className="h-4.5 w-4.5" />
@@ -1894,7 +2804,7 @@ export function MobilePreview({
                 setHostView('youtube-home');
                 setSelectedPreview(null);
               }}
-              className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium text-neutral-500 dark:text-neutral-400"
+              className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium text-[var(--yt-muted)]"
             >
               <Tv className="h-4.5 w-4.5" />
               <span>Subs</span>
@@ -1907,7 +2817,7 @@ export function MobilePreview({
                   setStremioTab('home');
                   setSelectedPreview(null);
                 }}
-                className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium text-[#FF0033]"
+                className="flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium text-[var(--yt-accent)]"
               >
                 <Puzzle className="h-4.5 w-4.5" />
                 <span>Nuvio</span>
@@ -1921,8 +2831,8 @@ export function MobilePreview({
               }}
               className={`flex flex-col items-center justify-center gap-0.5 min-w-[54px] text-[10px] font-medium ${
                 hostView === 'youtube-you'
-                  ? 'text-neutral-900 dark:text-white'
-                  : 'text-neutral-500 dark:text-neutral-400'
+                  ? 'text-[var(--yt-text)]'
+                  : 'text-[var(--yt-muted)]'
               }`}
             >
               <User className="h-4.5 w-4.5" />
@@ -1930,13 +2840,16 @@ export function MobilePreview({
             </button>
           </div>
         ) : (
-          <div className="h-14 border-t border-neutral-200 dark:border-white/10 bg-white/95 dark:bg-[#0F0F0F]/95 backdrop-blur-md px-2 flex items-center justify-around shrink-0">
+          <nav
+            aria-label="Nuvio navigation"
+            className="h-12 border-t border-[var(--yt-border)] bg-[var(--yt-bg)] px-1 flex items-center justify-around shrink-0"
+          >
             {(
               [
                 { id: 'home', label: 'Home', icon: Home },
                 { id: 'search', label: 'Search', icon: Search },
-                { id: 'library', label: 'Library', icon: Library },
-                { id: 'addons', label: 'Addons', icon: Puzzle },
+                { id: 'library', label: 'Library', icon: Bookmark },
+                { id: 'settings', label: 'Settings', icon: Settings },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1945,28 +2858,33 @@ export function MobilePreview({
                 <button
                   key={tab.id}
                   onClick={() => {
+                    if (tab.id === 'search') {
+                      openSearchTab();
+                      return;
+                    }
                     setStremioTab(tab.id);
+                    setActiveCollectionId(null);
                     setSelectedPreview(null);
                     setStreamSheetTarget(null);
                   }}
-                  className={`flex flex-col items-center justify-center gap-0.5 min-w-[60px] text-[10px] font-medium transition-colors ${
+                  className={`flex flex-col items-center justify-center gap-0.5 min-w-[52px] h-full text-[9.5px] font-medium transition-colors ${
                     active
-                      ? 'text-[#FF0033]'
-                      : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                      ? 'text-[var(--yt-accent)]'
+                      : 'text-[var(--yt-muted)] hover:text-[var(--yt-text)]'
                   }`}
                 >
-                  <Icon className="h-4.5 w-4.5" />
-                  <span>{tab.label}</span>
+                  <Icon className="h-[17px] w-[17px]" strokeWidth={active ? 2.25 : 1.75} />
+                  <span className="leading-none whitespace-nowrap">{tab.label}</span>
                 </button>
               );
             })}
-          </div>
+          </nav>
         )}
       </div>
 
       {/* Android 12 Gesture Pill */}
-      <div className="h-4 bg-white dark:bg-[#0F0F0F] flex items-center justify-center shrink-0">
-        <div className="h-1 w-24 rounded-full bg-neutral-300 dark:bg-white/25" />
+      <div className="h-4 bg-[var(--yt-bg)] flex items-center justify-center shrink-0">
+        <div className="h-1 w-24 rounded-full bg-neutral-400/50" />
       </div>
     </div>
   );

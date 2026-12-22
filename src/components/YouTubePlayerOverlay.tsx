@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   AudioLines,
   Check,
+  ChevronRight,
   Copy,
   Maximize2,
   Minimize2,
@@ -11,6 +12,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Settings,
   SkipForward,
   SlidersHorizontal,
   Subtitles,
@@ -35,6 +37,8 @@ interface YouTubePlayerOverlayProps {
   subtitlesLoading: boolean;
   hasNextEpisode: boolean;
   nextEpisodeTitle?: string;
+  reuseHostOverlay?: boolean;
+  hostPlayerReuse?: boolean;
   onProgress: (positionSec: number, durationSec: number) => void;
   onEnded: () => void;
   onNextEpisode: () => void;
@@ -53,6 +57,8 @@ export function YouTubePlayerOverlay({
   subtitlesLoading,
   hasNextEpisode,
   nextEpisodeTitle,
+  reuseHostOverlay = true,
+  hostPlayerReuse = true,
   onProgress,
   onEnded,
   onNextEpisode,
@@ -70,7 +76,7 @@ export function YouTubePlayerOverlay({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const [activeMenu, setActiveMenu] = useState<'none' | 'speed' | 'subs' | 'audio'>('none');
+  const [activeMenu, setActiveMenu] = useState<'none' | 'settings' | 'speed' | 'subs' | 'audio'>('none');
   const [seekFeedback, setSeekFeedback] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -345,30 +351,47 @@ export function YouTubePlayerOverlay({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   onClick={() => setActiveMenu(activeMenu === 'subs' ? 'none' : 'subs')}
-                  aria-label="Subtitles"
-                  className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors ${
-                    selectedSubId !== 'off' ? 'bg-[#FF0033]/85 text-white' : 'hover:bg-white/15'
-                  }`}
+                  aria-label="Captions"
+                  title="YouTube CC button → Stremio addon subtitles"
+                  className="relative h-9 w-9 rounded-full flex flex-col items-center justify-center hover:bg-white/15 transition-colors"
                 >
                   <Subtitles className="h-4.5 w-4.5" />
+                  <span
+                    className={`absolute bottom-1.5 w-5 h-[2.5px] rounded-full transition-colors ${
+                      selectedSubId !== 'off' ? 'bg-[#FF0033]' : 'bg-transparent'
+                    }`}
+                  />
                 </button>
-                <button
-                  onClick={() => setActiveMenu(activeMenu === 'audio' ? 'none' : 'audio')}
-                  aria-label="Audio tracks"
-                  className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                >
-                  <AudioLines className="h-4.5 w-4.5" />
-                </button>
-                <button
-                  onClick={() => setActiveMenu(activeMenu === 'speed' ? 'none' : 'speed')}
-                  aria-label="Playback speed"
-                  className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                >
-                  <SlidersHorizontal className="h-4 w-4" />
-                </button>
+                {reuseHostOverlay ? (
+                  <button
+                    onClick={() => setActiveMenu(activeMenu === 'settings' ? 'none' : 'settings')}
+                    aria-label="Settings"
+                    title="YouTube Settings gear → Speed & Audio"
+                    className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                  >
+                    <Settings className="h-4.5 w-4.5" />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => setActiveMenu(activeMenu === 'audio' ? 'none' : 'audio')}
+                      aria-label="Audio tracks"
+                      className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                    >
+                      <AudioLines className="h-4.5 w-4.5" />
+                    </button>
+                    <button
+                      onClick={() => setActiveMenu(activeMenu === 'speed' ? 'none' : 'speed')}
+                      aria-label="Playback speed"
+                      className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                    >
+                      <SlidersHorizontal className="h-4 w-4" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -481,9 +504,54 @@ export function YouTubePlayerOverlay({
         )}
       </div>
 
-      {/* Bottom Sheet Submenus (Speed / Subtitles / Audio) */}
+      {/* Bottom Sheet Submenus (Settings / Speed / Subtitles / Audio) */}
       {activeMenu !== 'none' && (
         <div className="border-t border-white/10 bg-[#181818] max-h-[45%] overflow-y-auto thin-scrollbar p-3 space-y-2 animate-sheet-up">
+          {activeMenu === 'settings' && (
+            <>
+              <p className="text-xs font-semibold text-white/80 px-1">Player settings (YouTube Gear)</p>
+              <button
+                onClick={() => setActiveMenu('subs')}
+                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Subtitles className="h-4 w-4 text-white/75" />
+                  <span>Captions</span>
+                </span>
+                <span className="flex items-center gap-1 text-white/55">
+                  {selectedSubId === 'off' ? 'Off' : 'Addon track'}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
+              <button
+                onClick={() => setActiveMenu('speed')}
+                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="h-4 w-4 text-white/75" />
+                  <span>Playback speed</span>
+                </span>
+                <span className="flex items-center gap-1 text-white/55 tabular-nums">
+                  {speed === 1 ? 'Normal' : `${speed}×`}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
+              <button
+                onClick={() => setActiveMenu('audio')}
+                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
+              >
+                <span className="flex items-center gap-2.5">
+                  <AudioLines className="h-4 w-4 text-white/75" />
+                  <span>Audio track</span>
+                </span>
+                <span className="flex items-center gap-1 text-white/55">
+                  {audioTracks.length > 0 ? `${audioTracks.length} tracks` : 'Default'}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
+            </>
+          )}
+
           {activeMenu === 'speed' && (
             <>
               <p className="text-xs font-semibold text-white/80 px-1">Playback speed</p>
@@ -572,7 +640,8 @@ export function YouTubePlayerOverlay({
       {/* Below-player metadata strip */}
       <div className="px-3 py-2.5 bg-[#0F0F0F] border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-white/65">
         <span className="truncate">
-          {stream.sourceLabel} {stream.sizeLabel ? `· ${stream.sizeLabel}` : ''}
+          {hostPlayerReuse ? 'YT Player · CC → Addon Subs' : 'Media3 Fallback'} · {stream.sourceLabel}
+          {stream.sizeLabel ? ` · ${stream.sizeLabel}` : ''}
         </span>
         <span className="shrink-0 tabular-nums">Progress saved locally</span>
       </div>

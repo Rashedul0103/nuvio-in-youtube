@@ -26,6 +26,65 @@
   }
 }
 
+/* Host YouTube / Morphe theme presets inherited by the Nuvio/Stremio viewport */
+[data-yt-theme="youtube"] {
+  --yt-bg: #FFFFFF;
+  --yt-surface: #F2F2F2;
+  --yt-surface-2: #E6E6E6;
+  --yt-border: rgba(0, 0, 0, 0.1);
+  --yt-text: #0F0F0F;
+  --yt-muted: #606060;
+  --yt-accent: #FF0033;
+}
+.dark [data-yt-theme="youtube"] {
+  --yt-bg: #0F0F0F;
+  --yt-surface: #1A1A1A;
+  --yt-surface-2: #262626;
+  --yt-border: rgba(255, 255, 255, 0.1);
+  --yt-text: #F1F1F1;
+  --yt-muted: #AAAAAA;
+  --yt-accent: #FF0033;
+}
+
+[data-yt-theme="amoled"] {
+  --yt-bg: #000000;
+  --yt-surface: #121212;
+  --yt-surface-2: #1E1E1E;
+  --yt-border: rgba(255, 255, 255, 0.1);
+  --yt-text: #F5F5F5;
+  --yt-muted: #9E9E9E;
+  --yt-accent: #FF0033;
+}
+
+[data-yt-theme="material-you"] {
+  --yt-bg: #F4F6FB;
+  --yt-surface: #E7ECF6;
+  --yt-surface-2: #DCE3F0;
+  --yt-border: rgba(24, 34, 52, 0.1);
+  --yt-text: #161B26;
+  --yt-muted: #566074;
+  --yt-accent: #3B62C4;
+}
+.dark [data-yt-theme="material-you"] {
+  --yt-bg: #12161E;
+  --yt-surface: #1C222D;
+  --yt-surface-2: #262E3C;
+  --yt-border: rgba(208, 222, 255, 0.11);
+  --yt-text: #E9EEF8;
+  --yt-muted: #99A6BE;
+  --yt-accent: #7FA7FF;
+}
+
+[data-yt-theme="catppuccin"] {
+  --yt-bg: #1E1E2E;
+  --yt-surface: #28283C;
+  --yt-surface-2: #313244;
+  --yt-border: rgba(205, 214, 244, 0.12);
+  --yt-text: #CDD6F4;
+  --yt-muted: #A6ADC8;
+  --yt-accent: #CBA6F7;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

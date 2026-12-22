@@ -4,15 +4,17 @@ import { CompatibilityView } from './components/CompatibilityView';
 import { MobilePreview } from './components/MobilePreview';
 import { PatchCodeExplorer } from './components/PatchCodeExplorer';
 import { SetupGuideView } from './components/SetupGuideView';
-import { downloadMorpheRepoZip } from './lib/morpheRepoGenerator';
+import { downloadMorpheRepoZip, estimateExtensionSize } from './lib/morpheRepoGenerator';
 import {
   loadAddons,
+  loadCollections,
   loadLibrary,
   loadPatchConfig,
   loadTheme,
   loadWatchedIds,
   loadWatchProgress,
   saveAddons,
+  saveCollections,
   saveLibrary,
   savePatchConfig,
   saveTheme,
@@ -20,6 +22,7 @@ import {
   saveWatchProgress,
 } from './lib/storage';
 import type {
+  CollectionFolder,
   InstalledAddon,
   LibraryEntry,
   PatchConfig,
@@ -43,22 +46,28 @@ const PLACEMENT_OPTIONS: {
   note: string;
 }[] = [
   {
+    id: 'logo-slot',
+    label: 'Top-left logo slot',
+    risk: 'Recommended',
+    note: 'Zero visual change — keeps YouTube, Premium, or any custom Morphe logo intact; tapping it opens Nuvio.',
+  },
+  {
     id: 'top-bar',
     label: 'Top action bar icon',
-    risk: 'Lowest conflict',
-    note: 'Adds a Stremio button beside Search. Leaves YouTube’s bottom navigation bar untouched.',
+    risk: 'Low conflict',
+    note: 'Adds a separate button beside Search. Leaves YouTube’s bottom navigation bar untouched.',
   },
   {
     id: 'you-menu',
     label: 'You menu entry',
     risk: 'Safest fallback',
-    note: 'Places Stremio inside the You/Library menu. Zero touch on top or bottom bars.',
+    note: 'Places Nuvio inside the You/Library menu. Zero touch on top or bottom bars.',
   },
   {
     id: 'bottom-slot',
     label: 'Bottom tab slot',
     risk: 'Higher clash risk',
-    note: 'Appends a Stremio tab after pivot bar creation. Test alongside Hide/Reorder patches.',
+    note: 'Appends a tab after pivot bar creation. Test alongside Hide/Reorder patches.',
   },
 ];
 
@@ -68,9 +77,11 @@ export default function App() {
   const [patchConfig, setPatchConfig] = useState<PatchConfig>(() => loadPatchConfig());
   const [addons, setAddons] = useState<InstalledAddon[]>(() => loadAddons());
   const [library, setLibrary] = useState<LibraryEntry[]>(() => loadLibrary());
+  const [collections, setCollections] = useState<CollectionFolder[]>(() => loadCollections());
   const [progressList, setProgressList] = useState<WatchProgressEntry[]>(() => loadWatchProgress());
   const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>(() => loadWatchedIds());
   const [downloading, setDownloading] = useState(false);
+  const sizeEstimate = estimateExtensionSize(patchConfig);
 
   // Sync Tailwind v4 class-based dark mode on <html>
   useEffect(() => {
@@ -86,6 +97,7 @@ export default function App() {
   useEffect(() => savePatchConfig(patchConfig), [patchConfig]);
   useEffect(() => saveAddons(addons), [addons]);
   useEffect(() => saveLibrary(library), [library]);
+  useEffect(() => saveCollections(collections), [collections]);
   useEffect(() => saveWatchProgress(progressList), [progressList]);
   useEffect(() => saveWatchedIds(watchedIds), [watchedIds]);
 
@@ -180,7 +192,7 @@ export default function App() {
                   Stremio inside YouTube without touching official patches
                 </h1>
                 <p className="text-[15px] text-neutral-600 dark:text-neutral-400 leading-relaxed max-w-[62ch]">
-                  Default button placement is YouTube’s top action bar (beside Search) so official Morphe bottom-bar patches stay untouched. Tapping it opens a dedicated home screen modeled on <a href="https://github.com/luqmanfadlli/NuvioMobile-Enhanced" target="_blank" rel="noreferrer" className="underline underline-offset-2 text-neutral-900 dark:text-white hover:text-[#FF0033]">NuvioMobile-Enhanced</a> — full-bleed hero carousel, trailer autoplay controls, Continue Watching, and configurable 1–4 row addon shelves.
+                  Default placement turns YouTube’s existing top-left logo into a clickable Nuvio launcher with zero visual changes — whether Morphe displays YouTube, Premium, or a custom logo — while leaving Search and bottom-bar patches untouched. Tapping it opens a dedicated home screen modeled on <a href="https://github.com/luqmanfadlli/NuvioMobile-Enhanced" target="_blank" rel="noreferrer" className="underline underline-offset-2 text-neutral-900 dark:text-white hover:text-[#FF0033]">NuvioMobile-Enhanced</a> — hero carousel, pinned collections, Continue Watching, and configurable 1–4 row addon shelves.
                 </p>
               </div>
 
@@ -218,7 +230,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {PLACEMENT_OPTIONS.map((opt) => {
                     const active = patchConfig.placement === opt.id;
                     return (
@@ -244,6 +256,72 @@ export default function App() {
                 </div>
               </section>
 
+              {/* Lightweight Host-Reuse Architecture */}
+              <section className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <h2 className="font-display text-base font-semibold">
+                      Reuse YouTube components to stay lightweight
+                    </h2>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Reuses YouTube’s player, CC caption button, Settings gear, theme colors, and Android’s built-in <span className="font-mono">org.json</span>.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    {sizeEstimate.formattedTotal} delta
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    onClick={() =>
+                      setPatchConfig((prev) => ({
+                        ...prev,
+                        playerMode: 'v1-standalone',
+                      }))
+                    }
+                    className={`p-4 rounded-xl border text-left space-y-1 transition-colors ${
+                      patchConfig.playerMode === 'v1-standalone'
+                        ? 'border-[#FF0033] bg-[#FF0033]/[0.05]'
+                        : 'border-neutral-200 dark:border-white/10 hover:bg-neutral-50 dark:hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold">Media3 ExoPlayer (Recommended)</p>
+                      <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">~5.0 MB</span>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                      Full MKV, HLS, custom HTTP headers, multi-audio, playback speed, and .srt/.vtt subtitle support — plus external player fallback.
+                    </p>
+                  </button>
+
+                  <button
+                    onClick={() =>
+                      setPatchConfig((prev) => ({
+                        ...prev,
+                        playerMode: 'native-host-reuse',
+                        reuseHostOverlay: true,
+                        useAndroidOrgJson: true,
+                        skipOfficialVideoIdLookups: true,
+                      }))
+                    }
+                    className={`p-4 rounded-xl border text-left space-y-1 transition-colors ${
+                      patchConfig.playerMode === 'native-host-reuse'
+                        ? 'border-[#FF0033] bg-[#FF0033]/[0.05]'
+                        : 'border-neutral-200 dark:border-white/10 hover:bg-neutral-50 dark:hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold">Ultra-light fallback</p>
+                      <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">~36 KB</span>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
+                      Uses Android’s built-in VideoView with external player handoff (VLC/MX/mpv) when YouTube’s player hook isn’t available.
+                    </p>
+                  </button>
+                </div>
+              </section>
+
               {/* Key Architectural Commitments */}
               <section className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2">
                 <div className="space-y-1.5">
@@ -252,7 +330,7 @@ export default function App() {
                     <span>Direct HTTP & debrid only</span>
                   </div>
                   <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                    Follows the NuvioMobile and Stremio addon protocol while strictly filtering out torrent/infoHash entries. Plays via a YouTube-styled Media3 ExoPlayer in v1 (with native YouTube player roadmap documented for v2).
+                    Follows the Stremio addon protocol while filtering out torrent/infoHash entries. In host-reuse mode, Stremio video IDs bypass SponsorBlock and RYD lookups automatically.
                   </p>
                 </div>
 
@@ -287,6 +365,12 @@ export default function App() {
                     {patchConfig.youtubeTargetVersion}
                   </strong>
                 </span>
+                <span>
+                  Patch delta:{' '}
+                  <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                    {sizeEstimate.formattedTotal}
+                  </strong>
+                </span>
               </div>
             </div>
 
@@ -297,6 +381,8 @@ export default function App() {
                 onAddonsChange={setAddons}
                 library={library}
                 onLibraryChange={setLibrary}
+                collections={collections}
+                onCollectionsChange={setCollections}
                 progressList={progressList}
                 onProgressChange={setProgressList}
                 watchedIds={watchedIds}

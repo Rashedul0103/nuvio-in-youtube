@@ -18,9 +18,7 @@ android {
 
 dependencies {
     compileOnly(libs.morphe.extensions.library)
-    implementation(libs.gson)
-    implementation(libs.media3.exoplayer)
-    implementation(libs.media3.exoplayer.hls)
-    implementation(libs.media3.ui)
-    implementation(libs.media3.common)
+    // Lightweight host-reuse mode:
+    // - Uses Android built-in org.json (no Gson bundled)
+    // - Reuses YouTube's own player, CC/Gear overlay buttons, icons & theme colors (no Media3 AARs bundled)
 }

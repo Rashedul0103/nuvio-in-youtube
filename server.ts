@@ -52,7 +52,7 @@ async function validateExternalUrl(raw: string): Promise<URL> {
     throw new Error('Invalid URL format.');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Only HTTP and HTTPS addon URLs are allowed.');
+    throw new Error('Only HTTP and HTTPS URLs are allowed.');
   }
   const host = parsed.hostname.toLowerCase();
   if (
@@ -72,17 +72,51 @@ async function validateExternalUrl(raw: string): Promise<URL> {
       const addresses = await dns.lookup(host, { all: true });
       for (const entry of addresses) {
         if (isPrivateIp(entry.address)) {
-          throw new Error('Addon hostname resolves to a private network address.');
+          throw new Error('Host resolves to a private network address.');
         }
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes('private')) {
         throw err;
       }
-      throw new Error(`Could not resolve addon host "${host}".`);
+      throw new Error(`Could not resolve host "${host}".`);
     }
   }
   return parsed;
+}
+
+const MAX_REDIRECTS = 5;
+
+async function fetchWithValidatedRedirects(
+  initialUrl: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const response = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      headers,
+      signal,
+      redirect: 'manual',
+    });
+    const isRedirect =
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308;
+    if (!isRedirect) {
+      return response;
+    }
+    const location = response.headers.get('location');
+    if (!location) {
+      return response;
+    }
+    const nextRaw = new URL(location, currentUrl).toString();
+    currentUrl = await validateExternalUrl(nextRaw);
+  }
+  throw new Error('Too many redirects while fetching external resource.');
 }
 
 function srtToVtt(raw: string): string {
@@ -123,6 +157,67 @@ async function readLimitedText(response: Response, limitBytes: number): Promise<
   return new TextDecoder('utf-8').decode(combined);
 }
 
+async function handleJsonProxy(
+  req: express.Request,
+  res: express.Response,
+  invalidJsonMessage: string,
+  userAgent: string
+): Promise<void> {
+  const rawUrl = req.body?.url;
+  let targetUrl: URL;
+  try {
+    targetUrl = await validateExternalUrl(rawUrl);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid URL.',
+    });
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const upstream = await fetchWithValidatedRedirects(
+      targetUrl,
+      {
+        Accept: 'application/json',
+        'User-Agent': userAgent,
+      },
+      controller.signal
+    );
+
+    if (!upstream.ok) {
+      res.status(upstream.status === 404 ? 404 : 502).json({
+        error: `Remote server returned HTTP ${upstream.status} ${upstream.statusText || ''}`.trim(),
+      });
+      return;
+    }
+
+    const text = await readLimitedText(upstream, MAX_JSON_BYTES);
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      res.status(502).json({ error: invalidJsonMessage });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      res.status(504).json({ error: 'Request timed out after 10 seconds.' });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to reach remote server.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -131,62 +226,12 @@ async function startServer() {
   // Privacy-first Stremio addon JSON proxy:
   // Uses POST body so private manifest URLs (containing debrid/API keys) never appear in query strings or access logs.
   app.post('/api/stremio/proxy', async (req, res) => {
-    const rawUrl = req.body?.url;
-    let targetUrl: URL;
-    try {
-      targetUrl = await validateExternalUrl(rawUrl);
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Invalid addon URL.',
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    try {
-      const upstream = await fetch(targetUrl.toString(), {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'TubeStream-StremioPreview/1.0',
-        },
-        signal: controller.signal,
-        redirect: 'follow',
-      });
-
-      if (!upstream.ok) {
-        res.status(upstream.status === 404 ? 404 : 502).json({
-          error: `Addon returned HTTP ${upstream.status} ${upstream.statusText || ''}`.trim(),
-        });
-        return;
-      }
-
-      const text = await readLimitedText(upstream, MAX_JSON_BYTES);
-      let data: unknown;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        res.status(502).json({
-          error: 'Addon did not return valid JSON. Make sure the link ends with /manifest.json.',
-        });
-        return;
-      }
-
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(data);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        res.status(504).json({ error: 'Addon request timed out after 10 seconds.' });
-        return;
-      }
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to reach addon server.',
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+    await handleJsonProxy(
+      req,
+      res,
+      'Addon did not return valid JSON. Make sure the link ends with /manifest.json.',
+      'TubeStream-StremioPreview/1.0'
+    );
   });
 
   // Fetches an external subtitle file (.srt or .vtt) and serves clean WebVTT for the HTML5 player.
@@ -206,12 +251,11 @@ async function startServer() {
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
     try {
-      const upstream = await fetch(targetUrl.toString(), {
-        method: 'GET',
-        headers: { 'User-Agent': 'TubeStream-StremioPreview/1.0' },
-        signal: controller.signal,
-        redirect: 'follow',
-      });
+      const upstream = await fetchWithValidatedRedirects(
+        targetUrl,
+        { 'User-Agent': 'TubeStream-StremioPreview/1.0' },
+        controller.signal
+      );
 
       if (!upstream.ok) {
         res.status(502).json({ error: `Subtitle server returned HTTP ${upstream.status}.` });

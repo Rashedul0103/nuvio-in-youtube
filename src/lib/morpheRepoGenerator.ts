@@ -9,6 +9,62 @@ export interface GeneratedRepoFile {
   content: string;
 }
 
+export interface ExtensionSizeEstimate {
+  totalKb: number;
+  formattedTotal: string;
+  savedVsHeavyMb: string;
+  breakdown: { label: string; kb: number; note: string }[];
+}
+
+export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimate {
+  const reuseHostPlayer = config.playerMode === 'native-host-reuse';
+  const breakdown: { label: string; kb: number; note: string }[] = [
+    {
+      label: 'Extension Java bytecode (dex)',
+      kb: reuseHostPlayer ? 48 : 56,
+      note: reuseHostPlayer
+        ? 'Full Nuvio-style UI + caching + backup + VideoView/external player fallback'
+        : 'Full Nuvio-style UI + caching + SAF backup + Media3 player wrapper',
+    },
+    {
+      label: 'JSON parser',
+      kb: config.useAndroidOrgJson ? 0 : 285,
+      note: config.useAndroidOrgJson
+        ? 'Reuses Android built-in org.json'
+        : 'Bundles com.google.code.gson',
+    },
+    {
+      label: 'Video player runtime',
+      kb: reuseHostPlayer ? 0 : 4950,
+      note: reuseHostPlayer
+        ? 'Reuses YouTube player + VideoView + external player handoff'
+        : 'Bundles Media3 ExoPlayer + HLS + DataSource + UI (MKV, AC3, proxyHeaders, .srt/.vtt)',
+    },
+    {
+      label: 'Icons & color resources',
+      kb: config.reuseHostOverlay ? 0 : 18,
+      note: config.reuseHostOverlay
+        ? 'Reuses YouTube drawables (CC, gear, back, play) & Morphe theme colors'
+        : 'Bundles custom XML vector icon & color tokens',
+    },
+    {
+      label: 'Poster & JSON cache',
+      kb: 0,
+      note: 'Zero-dependency LruCache + SHA-256 disk TTL cache (no Glide/Coil/OkHttp)',
+    },
+  ];
+
+  const totalKb = breakdown.reduce((sum, item) => sum + item.kb, 0);
+  const heavyBaselineKb = 56 + 285 + 4950 + 18;
+  const savedKb = Math.max(0, heavyBaselineKb - totalKb);
+
+  const formattedTotal =
+    totalKb >= 1024 ? `~${(totalKb / 1024).toFixed(1)} MB` : `~${totalKb} KB`;
+  const savedVsHeavyMb = (savedKb / 1024).toFixed(1);
+
+  return { totalKb, formattedTotal, savedVsHeavyMb, breakdown };
+}
+
 function toPackagePath(group: string): string {
   const sanitized = group
     .trim()
@@ -37,36 +93,79 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
   const author = config.authorName.trim() || 'TubeStream';
   const timeoutMs = Math.max(4, Math.min(30, config.requestTimeoutSec)) * 1000;
   const ytVersion = config.youtubeTargetVersion.trim() || '20.14.43';
+  const reuseHostPlayer = config.playerMode === 'native-host-reuse';
+  const reuseHostOverlay = config.reuseHostOverlay;
+  const useOrgJson = config.useAndroidOrgJson;
+  const sizeEst = estimateExtensionSize(config);
 
   const placementLabel =
-    config.placement === 'top-bar'
-      ? 'Top Action Bar Icon (Lowest conflict with official Morphe patches)'
+    config.placement === 'logo-slot'
+      ? 'Top-Left Logo Tap (Recommended — zero visual change; keeps YouTube, Premium, or any custom Morphe logo intact)'
+      : config.placement === 'top-bar'
+      ? 'Top Action Bar Icon (Update-safe — leaves bottom navigation bar untouched)'
       : config.placement === 'you-menu'
-      ? 'You Tab / Settings Entry (Zero navigation bar modification)'
-      : 'Optional Bottom Navigation Slot (Appended after official Hide/Reorder patches)';
+      ? 'You Tab Entry (Safest update-safe fallback — zero bar modification)'
+      : 'Optional Bottom Navigation Slot (Higher conflict risk after YouTube/Morphe updates)';
 
   const placementKotlinHook =
-    config.placement === 'top-bar'
-      ? `// Strategy: TOP-BAR (Lowest clash with official Morphe NavigationBar patches)
-        // Appends a single menu item beside Search in YouTube's top toolbar without touching bottom tab indices.
-        TopBarMenuFingerprint.method.addInstruction(
+    config.placement === 'logo-slot'
+      ? `// Strategy: LOGO-SLOT (Recommended — brand-agnostic top-left toolbar slot hook; survives Morphe Custom Branding)
+        TopBarLogoFingerprint.methodOrNull?.addInstruction(
+            0,
+            "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachLogoEntry(Landroid/view/ViewGroup;)V"
+        )`
+      : config.placement === 'top-bar'
+      ? `// Strategy: TOP-BAR (Update-safe — leaves YouTube bottom nav & Morphe Hide/Reorder patches untouched)
+        TopBarMenuFingerprint.methodOrNull?.addInstruction(
             0,
             "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachTopBarEntry(Ljava/lang/Object;)V"
         )`
       : config.placement === 'you-menu'
-      ? `// Strategy: YOU-MENU (Safest fallback — zero modification to top or bottom bars)
-        YouMenuEntryFingerprint.method.addInstruction(
+      ? `// Strategy: YOU-MENU (Safest update-safe fallback — zero modification to top or bottom bars)
+        YouMenuEntryFingerprint.methodOrNull?.addInstruction(
             0,
             "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachYouMenuEntry(Landroid/content/Context;)V"
         )`
       : `// Strategy: BOTTOM-SLOT (Higher clash risk — verify after updating official Hide/Reorder nav bar patches)
-        PivotBarAttachFingerprint.method.addInstruction(
+        PivotBarAttachFingerprint.methodOrNull?.addInstruction(
             0,
             "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachPivotTabSafely(Landroid/view/ViewGroup;)V"
         )`;
 
+  const hostOverlayHooksKotlin = reuseHostOverlay
+    ? `
+        // Optional host overlay hooks use methodOrNull so a YouTube update never breaks patching
+        PlayerCaptionButtonFingerprint.methodOrNull?.addInstructions(
+            0,
+            """
+                invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->onHostCaptionButtonClicked(Landroid/view/View;)Z
+                move-result v0
+                if-eqz v0, :continue_yt_cc
+                return-void
+                :continue_yt_cc
+            """
+        )
+
+        PlayerSettingsMenuFingerprint.methodOrNull?.addInstructions(
+            0,
+            """
+                invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->onHostSettingsButtonClicked(Landroid/view/View;)Z
+                move-result v0
+                if-eqz v0, :continue_yt_settings
+                return-void
+                :continue_yt_settings
+            """
+        )`
+    : '';
+
   const fingerprintBlock =
-    config.placement === 'top-bar'
+    config.placement === 'logo-slot'
+      ? `internal val TopBarLogoFingerprint = fingerprint {
+    returns("V")
+    parameters("Landroid/view/ViewGroup;")
+    strings("youtube_logo", "toolbar_logo")
+}`
+      : config.placement === 'top-bar'
       ? `internal val TopBarMenuFingerprint = fingerprint {
     returns("V")
     parameters("Landroid/view/Menu;")
@@ -83,6 +182,21 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
     parameters("Landroid/view/ViewGroup;")
     strings("pivot_bar", "tab_home")
 }`;
+
+  const overlayFingerprints = reuseHostOverlay
+    ? `
+internal val PlayerCaptionButtonFingerprint = fingerprint {
+    returns("V")
+    parameters("Landroid/view/View;")
+    strings("captions_button", "player_overlays_captions")
+}
+
+internal val PlayerSettingsMenuFingerprint = fingerprint {
+    returns("V")
+    parameters("Landroid/view/View;")
+    strings("player_overflow_menu", "menu_settings")
+}`
+    : '';
 
   const manifestSnippet = `        document("AndroidManifest.xml").use { document ->
             val appNode = document.getElementsByTagName("application").item(0)
@@ -135,11 +249,106 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
     content: f.content,
   }));
 
+  const versionsToml = `[versions]
+morphe-patcher = "1.3.2"
+morphe-patches-library = "2.4.0"
+kotlin = "2.1.20"
+${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.1"\n'}animalsniffer = "1.7.1"
+
+[libraries]
+morphe-patcher = { module = "io.github.morpheapp:morphe-patcher", version.ref = "morphe-patcher" }
+morphe-patches-library = { module = "io.github.morpheapp:morphe-patches-library", version.ref = "morphe-patches-library" }
+morphe-extensions-library = { module = "io.github.morpheapp:morphe-extensions-library", version.ref = "morphe-patches-library" }
+${useOrgJson ? '' : 'gson = { module = "com.google.code.gson:gson", version.ref = "gson" }\n'}${
+    reuseHostPlayer
+      ? ''
+      : `media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
+media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
+media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
+media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
+`
+  }android-api-signature = { module = "com.toasttab.android:gummy-bears-api-26", version = "0.8.0" }
+
+[plugins]
+animalsniffer = { id = "ru.vyarus.animalsniffer", version.ref = "animalsniffer" }
+`;
+
+  const extensionGradleDeps = `dependencies {
+    compileOnly(libs.morphe.extensions.library)
+${useOrgJson ? '    // Built-in Android org.json used (0 KB JSON dependency!)' : '    implementation(libs.gson)'}
+${
+  reuseHostPlayer
+    ? '    // Ultra-light fallback mode: NO bundled Media3/ExoPlayer AARs (~4.9 MB saved!)'
+    : `    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.datasource)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.common)`
+}
+}`;
+
+  const optionalResourceFiles: GeneratedRepoFile[] = reuseHostOverlay
+    ? []
+    : [
+        {
+          path: 'extensions/stremio/src/main/res/values/colors.xml',
+          language: 'xml',
+          summary: 'Custom fallback Light theme color tokens (omitted in host-reuse mode).',
+          content: `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tubestream_bg">#FFFFFF</color>
+    <color name="tubestream_surface">#F2F2F2</color>
+    <color name="tubestream_text_primary">#0F0F0F</color>
+    <color name="tubestream_text_secondary">#606060</color>
+    <color name="tubestream_divider">#E5E5E5</color>
+    <color name="tubestream_accent">#FF0033</color>
+</resources>
+`,
+        },
+        {
+          path: 'extensions/stremio/src/main/res/values-night/colors.xml',
+          language: 'xml',
+          summary: 'Custom fallback Dark theme color tokens (omitted in host-reuse mode).',
+          content: `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tubestream_bg">#0F0F0F</color>
+    <color name="tubestream_surface">#212121</color>
+    <color name="tubestream_text_primary">#F1F1F1</color>
+    <color name="tubestream_text_secondary">#AAAAAA</color>
+    <color name="tubestream_divider">#2C2C2C</color>
+    <color name="tubestream_accent">#FF0033</color>
+</resources>
+`,
+        },
+        {
+          path: 'extensions/stremio/src/main/res/drawable/ic_stremio_tab.xml',
+          language: 'xml',
+          summary: 'Custom fallback vector icon (omitted in host-reuse mode — reuses YT drawables).',
+          content: `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="?android:attr/textColorPrimary"
+        android:strokeWidth="1.8"
+        android:strokeLineJoin="round"
+        android:pathData="M12,3 L21,12 L12,21 L3,12 Z" />
+    <path
+        android:fillColor="?android:attr/textColorPrimary"
+        android:pathData="M10,8.8 L15.5,12 L10,15.2 Z" />
+</vector>
+`,
+        },
+      ];
+
   return [
     {
       path: 'settings.gradle.kts',
       language: 'kotlin',
-      summary: 'Gradle root settings using software.morphe.patches directly from the Gradle Plugin Portal (no token required).',
+      summary: 'Gradle root settings using software.morphe.patches directly from the Gradle Plugin Portal.',
       content: `rootProject.name = "${repo}"
 
 pluginManagement {
@@ -166,29 +375,10 @@ configure<app.morphe.patches.gradle.SettingsExtension> {
     {
       path: 'gradle/libs.versions.toml',
       language: 'toml',
-      summary: 'Maven Central version catalog matching MorpheApp/morphe-patches-template.',
-      content: `[versions]
-morphe-patcher = "1.3.2"
-morphe-patches-library = "2.4.0"
-kotlin = "2.1.20"
-gson = "2.11.0"
-media3 = "1.5.1"
-animalsniffer = "1.7.1"
-
-[libraries]
-morphe-patcher = { module = "io.github.morpheapp:morphe-patcher", version.ref = "morphe-patcher" }
-morphe-patches-library = { module = "io.github.morpheapp:morphe-patches-library", version.ref = "morphe-patches-library" }
-morphe-extensions-library = { module = "io.github.morpheapp:morphe-extensions-library", version.ref = "morphe-patches-library" }
-gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
-media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
-android-api-signature = { module = "com.toasttab.android:gummy-bears-api-26", version = "0.8.0" }
-
-[plugins]
-animalsniffer = { id = "ru.vyarus.animalsniffer", version.ref = "animalsniffer" }
-`,
+      summary: reuseHostPlayer
+        ? 'Ultra-light version catalog: zero Media3 and zero Gson AARs bundled.'
+        : 'Media3 ExoPlayer (with HLS & DataSource) version catalog matching MorpheApp/morphe-patches-template.',
+      content: versionsToml,
     },
     {
       path: 'build.gradle.kts',
@@ -225,7 +415,7 @@ group = "${pkg}"
 patches {
     about {
         name = "TubeStream Stremio Patch"
-        description = "Adds an isolated Stremio addon browser, library, and YouTube-styled HTTP player inside YouTube."
+        description = "Update-safe Stremio addon browser with Nuvio-style UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore (${sizeEst.formattedTotal})."
         source = "https://github.com/${owner}/${repo}.git"
         author = "${author}"
         contact = "https://github.com/${owner}/${repo}/issues"
@@ -237,7 +427,6 @@ patches {
 dependencies {
     compileOnly(libs.morphe.patcher)
     compileOnly(libs.morphe.patches.library)
-    compileOnly(libs.gson)
     signature(libs.android.api.signature) {
         artifact { type = "signature" }
     }
@@ -251,18 +440,17 @@ animalsniffer {
     {
       path: `patches/src/main/kotlin/${pkgPath}/youtube/stremio/Fingerprints.kt`,
       language: 'kotlin',
-      summary: 'Isolated bytecode fingerprints avoiding official Morphe patch targets.',
+      summary: 'Update-safe bytecode fingerprints reusing YouTube’s toolbar, CC caption button, and Settings gear.',
       content: `package ${pkg}.youtube.stremio
 
 import app.morphe.patcher.fingerprint
 
 /**
- * Fingerprints intentionally avoid classes heavily rewritten by official
- * MorpheApp/morphe-patches (SponsorBlock, Return YouTube Dislike, Shorts/Player overrides).
- *
+ * Fingerprints reuse YouTube's own UI & overlay controls instead of duplicating assets.
  * Placement strategy: ${placementLabel}
  */
 ${fingerprintBlock}
+${overlayFingerprints}
 
 internal val YouTubeThemeCheckFingerprint = fingerprint {
     returns("Z")
@@ -274,10 +462,11 @@ internal val YouTubeThemeCheckFingerprint = fingerprint {
     {
       path: `patches/src/main/kotlin/${pkgPath}/youtube/stremio/StremioPatch.kt`,
       language: 'kotlin',
-      summary: 'Main Morphe bytecodePatch and resourcePatch entry point for YouTube.',
+      summary: 'Update-safe Morphe bytecodePatch and resourcePatch using methodOrNull guards so YouTube/patch updates never crash.',
       content: `package ${pkg}.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
@@ -286,7 +475,7 @@ import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.Document
 
 internal val stremioResourcePatch = resourcePatch(
-    description = "Registers isolated Stremio activities and YouTube-matched theme resources without overwriting official IDs."
+    description = "Registers Stremio activities while reusing YouTube's existing drawables and theme tokens."
 ) {
     execute {
 ${manifestSnippet}
@@ -312,7 +501,7 @@ ${manifestSnippet}
 @Suppress("unused")
 val stremioIntegrationPatch = bytecodePatch(
     name = "Stremio inside YouTube",
-    description = "Adds an isolated Stremio addon section (catalogs, search, library, HTTP/debrid streams, and YouTube-styled Media3 ExoPlayer v1) alongside official Morphe patches.",
+    description = "Update-safe (${sizeEst.formattedTotal}) Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
     default = true
 ) {
     compatibleWith(
@@ -332,9 +521,10 @@ val stremioIntegrationPatch = bytecodePatch(
 
     execute {
         ${placementKotlinHook}
+${hostOverlayHooksKotlin}
 
         if (${config.syncYouTubeTheme ? 'true' : 'false'}) {
-            YouTubeThemeCheckFingerprint.method.addInstruction(
+            YouTubeThemeCheckFingerprint.methodOrNull?.addInstruction(
                 0,
                 "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->syncHostTheme(Landroid/content/Context;)V"
             )
@@ -346,7 +536,9 @@ val stremioIntegrationPatch = bytecodePatch(
     {
       path: 'extensions/stremio/build.gradle.kts',
       language: 'kotlin',
-      summary: 'Android extension library compiled into extensions/stremio.mpe.',
+      summary: reuseHostPlayer
+        ? `Ultra-light Android extension (${sizeEst.formattedTotal} delta — zero Media3, zero Gson, zero Glide).`
+        : 'Android extension library with Media3 ExoPlayer (MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt).',
       content: `plugins {
     id("com.android.library")
 }
@@ -365,14 +557,7 @@ android {
     }
 }
 
-dependencies {
-    compileOnly(libs.morphe.extensions.library)
-    implementation(libs.gson)
-    implementation(libs.media3.exoplayer)
-    implementation(libs.media3.exoplayer.hls)
-    implementation(libs.media3.ui)
-    implementation(libs.media3.common)
-}
+${extensionGradleDeps}
 `,
     },
     {
@@ -380,65 +565,15 @@ dependencies {
       language: 'text',
       summary: 'ProGuard keep rules protecting Stremio entry points from R8 stripping.',
       content: `-keep class ${pkg}.extension.stremio.StremioExtension { *; }
+-keep class ${pkg}.extension.stremio.HostUiBridge { *; }
 -keep class ${pkg}.extension.stremio.StremioActivity { *; }
 -keep class ${pkg}.extension.stremio.YouTubeStyledPlayerActivity { *; }
 -keep class ${pkg}.extension.stremio.LibraryStore$* { <fields>; }
 -keepattributes Signature, *Annotation*
--dontwarn androidx.media3.**
-`,
+${reuseHostPlayer ? '' : '-dontwarn androidx.media3.**\n'}`,
     },
     ...extensionFiles,
-    {
-      path: 'extensions/stremio/src/main/res/values/colors.xml',
-      language: 'xml',
-      summary: 'YouTube Light theme color tokens.',
-      content: `<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="tubestream_bg">#FFFFFF</color>
-    <color name="tubestream_surface">#F2F2F2</color>
-    <color name="tubestream_text_primary">#0F0F0F</color>
-    <color name="tubestream_text_secondary">#606060</color>
-    <color name="tubestream_divider">#E5E5E5</color>
-    <color name="tubestream_accent">#FF0033</color>
-</resources>
-`,
-    },
-    {
-      path: 'extensions/stremio/src/main/res/values-night/colors.xml',
-      language: 'xml',
-      summary: 'YouTube Dark theme color tokens.',
-      content: `<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="tubestream_bg">#0F0F0F</color>
-    <color name="tubestream_surface">#212121</color>
-    <color name="tubestream_text_primary">#F1F1F1</color>
-    <color name="tubestream_text_secondary">#AAAAAA</color>
-    <color name="tubestream_divider">#2C2C2C</color>
-    <color name="tubestream_accent">#FF0033</color>
-</resources>
-`,
-    },
-    {
-      path: 'extensions/stremio/src/main/res/drawable/ic_stremio_tab.xml',
-      language: 'xml',
-      summary: 'Vector icon matching YouTube stroke weight.',
-      content: `<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="?android:attr/textColorPrimary"
-        android:strokeWidth="1.8"
-        android:strokeLineJoin="round"
-        android:pathData="M12,3 L21,12 L12,21 L3,12 Z" />
-    <path
-        android:fillColor="?android:attr/textColorPrimary"
-        android:pathData="M10,8.8 L15.5,12 L10,15.2 Z" />
-</vector>
-`,
-    },
+    ...optionalResourceFiles,
     {
       path: '.gitignore',
       language: 'text',
@@ -456,7 +591,7 @@ local.properties
     {
       path: '.github/workflows/build.yml',
       language: 'yaml',
-      summary: 'Turnkey GitHub Actions workflow: builds .mpp with JDK 17 + Android SDK + Gradle 8.12, generates checksums & metadata, and publishes a Latest Release on every push to main.',
+      summary: 'Turnkey GitHub Actions workflow compiling .mpp and publishing a Latest Release.',
       content: `name: Build and Publish Morphe Patch Bundle
 
 on:
@@ -522,7 +657,7 @@ jobs:
             "version": "\${VERSION}",
             "created_at": "\$(date -u +%Y-%m-%dT%H:%M:%SZ)",
             "download_url": "https://github.com/\${{ github.repository }}/releases/download/\${VERSION}/\${MPP_FILE}",
-            "description": "TubeStream Stremio inside YouTube patch bundle (build \${{ github.run_number }})"
+            "description": "TubeStream patch bundle (${sizeEst.formattedTotal}, build \${{ github.run_number }})"
           }
           EOF
 
@@ -537,21 +672,19 @@ jobs:
 `,
     },
     {
-      path: 'docs/V2_NATIVE_PLAYER_ROADMAP.md',
+      path: 'docs/UPDATE_SAFETY_AND_REUSE.md',
       language: 'markdown',
-      summary: 'Plan for trying YouTube’s native player after validating v1 standalone ExoPlayer.',
-      content: `# Player v2 Roadmap: Native YouTube Player Hook
+      summary: 'Documents update-safe hooking, Media3 playback reliability, caching, and SAF backup/restore.',
+      content: `# Update-Safe Design & Reliability Guide
 
-Version 1 ships with \`YouTubeStyledPlayerActivity\` (AndroidX Media3 ExoPlayer) because:
-- It runs safely alongside official Morphe playback patches (SponsorBlock, Video Quality, Playback Speed, Swipe Controls).
-- It supports multi-audio track switching and external \`.srt\` / \`.vtt\` addon subtitles out of the box without colliding with YouTube's DASH/SABR pipeline.
-- Any dead addon or broken HTTP link shows a clear message and never crashes YouTube.
-
-## Moving to v2 (Native YouTube Player)
-1. Validate addon installation, Keystore encryption, stream playback, and resume history on your Vivo Android 12 device using v1.
-2. Inspect YouTube \`${ytVersion}\` for its internal ExoPlayer \`MediaSource\` factory instead of overriding playback controller hooks.
-3. Add a user toggle: "Use experimental native YouTube player" (default OFF).
-4. Skip SponsorBlock / RYD API requests when playing Stremio direct HTTP URLs.
+| Concern | Solution |
+|---|---|
+| **YouTube & Morphe updates** | Defaults to tapping YouTube's existing **top-left logo slot** with **zero visual changes** — ID, description, and leftmost-child position fallbacks plus hierarchy listeners keep it working even when Morphe Custom Branding shows Premium or a custom logo. All hooks use \`methodOrNull\` and \`Throwable\` guards. |
+| **Video Playback** | **Media3 ExoPlayer** (recommended default) with \`DefaultHttpDataSource\` custom \`proxyHeaders\`, HLS, MKV, multi-audio, playback speed, \`.srt\`/\`.vtt\` subtitles, plus **"Open in external player"** (VLC/MX/mpv) fallback. |
+| **Direct HTTP only** | Strict direct HTTP/HTTPS filtering skips torrent/\`infoHash\` entries cleanly. |
+| **Speed & Offline Resilience** | \`PosterLoader\` memory \`LruCache\` + 30 MB SHA-256 disk cache; \`StremioClient\` 15-min catalog & 1-hr meta disk TTL cache with stale fallback + tight 5s/9s timeouts. Streams are never cached. |
+| **Zero Data Loss on Reinstall** | **Export / Import JSON backup** in **Settings → Data & Storage** using Android Storage Access Framework (zero extra permissions). **Keep the same signing keystore** in Morphe Manager so updating patched YouTube preserves all app data automatically. |
+| **Security** | Addon manifest URLs encrypted with Android Keystore AES-256-GCM; manifest URLs and \`proxyHeaders\` are never logged; redirects strictly checked for HTTP/HTTPS. |
 `,
     },
     {
@@ -560,28 +693,29 @@ Version 1 ships with \`YouTubeStyledPlayerActivity\` (AndroidX Media3 ExoPlayer)
       summary: 'Setup guide for GitHub Actions, Morphe Manager custom patch source, and Vivo Android 12.',
       content: `# TubeStream — Stremio inside YouTube (Morphe Patch)
 
-Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (Gradle Plugin Portal + Maven Central \`io.github.morpheapp\`).
+Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (**${sizeEst.formattedTotal}** estimated extension size delta).
 
 ## Configuration
 - **Entry Placement:** ${placementLabel}
+- **Player Mode:** ${reuseHostPlayer ? 'Ultra-light fallback (YouTube host player + VideoView + external player handoff)' : 'Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)'}
+- **Overlay Buttons:** ${reuseHostOverlay ? 'Reuses YouTube CC, Settings gear, Back, Next, Fullscreen & ripples' : 'Custom fallback resources'}
+- **JSON Parser:** ${useOrgJson ? 'Android built-in org.json (0 KB)' : 'Gson (~285 KB)'}
 - **Target YouTube Version:** \`${ytVersion}\`
 - **Manifest Encryption:** \`${config.encryptManifestUrls ? 'Enabled (Android Keystore AES-256-GCM)' : 'Disabled (MODE_PRIVATE only)'}\`
 - **Cleartext HTTP:** \`${config.allowCleartextHttp ? 'Enabled' : 'Disabled (HTTPS only)'}\`
-- **Network Timeout:** \`${Math.round(timeoutMs / 1000)}s\`
+
+## Update-Safe Tips
+1. Always patch with the **same signing keystore** in Morphe Manager so your addons, collections, and watch progress persist across updates.
+2. Periodically tap **Settings → Export backup (JSON)** to save an extra copy via Android's file picker.
+3. All patch hooks use \`methodOrNull\` and \`Throwable\` guards so YouTube or Morphe updates never crash the app.
 
 ## Build & Add to Morphe Manager
 1. Push this repository to GitHub at \`https://github.com/${owner}/${repo}\`.
-2. Open the **Actions** tab and wait for **Build and Publish Morphe Patch Bundle** to publish a \`.mpp\` release (plus \`patches-bundle.json\` and \`SHA256SUMS.txt\`).
+2. Open the **Actions** tab and wait for **Build and Publish Morphe Patch Bundle** to publish a \`.mpp\` release.
 3. On your Vivo Android 12 phone, open **Morphe Manager → Settings → Patch Sources → Add Source** and enter:
    \`${owner}/${repo}\`
 4. Keep official \`MorpheApp/morphe-patches\` enabled alongside it.
 5. Select YouTube \`${ytVersion}\` (full APK, not split APKM/XAPK), keep your official patches checked, enable **Stremio inside YouTube**, and tap **Patch**.
-
-## Vivo Android 12 (Funtouch OS, Non-Rooted) Checklist
-- Keep **GmsCore (MicroG)** excluded from Funtouch OS background power restrictions.
-- Set patched YouTube battery usage to **Unrestricted**.
-- Verify **Install unknown apps** is enabled for Morphe Manager.
-- Never share screenshots with unmasked addon URLs — the UI redacts private key segments automatically.
 `,
     },
   ];
