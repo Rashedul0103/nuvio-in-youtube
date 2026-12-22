@@ -1,0 +1,26 @@
+plugins {
+    id("com.android.library")
+}
+
+android {
+    namespace = "app.tubestream.extension.stremio"
+    compileSdk = 34
+
+    defaultConfig {
+        minSdk = 26 // Android 8.0+ (covers Vivo Android 12 / API 31)
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    compileOnly(libs.morphe.extensions.library)
+    implementation(libs.gson)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.common)
+}

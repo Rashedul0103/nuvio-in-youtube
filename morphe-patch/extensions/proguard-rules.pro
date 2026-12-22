@@ -1,0 +1,6 @@
+-keep class app.tubestream.extension.stremio.StremioExtension { *; }
+-keep class app.tubestream.extension.stremio.StremioActivity { *; }
+-keep class app.tubestream.extension.stremio.YouTubeStyledPlayerActivity { *; }
+-keep class app.tubestream.extension.stremio.LibraryStore$* { <fields>; }
+-keepattributes Signature, *Annotation*
+-dontwarn androidx.media3.**

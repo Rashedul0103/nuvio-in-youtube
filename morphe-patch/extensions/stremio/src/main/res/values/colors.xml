@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tubestream_bg">#FFFFFF</color>
+    <color name="tubestream_surface">#F2F2F2</color>
+    <color name="tubestream_text_primary">#0F0F0F</color>
+    <color name="tubestream_text_secondary">#606060</color>
+    <color name="tubestream_divider">#E5E5E5</color>
+    <color name="tubestream_accent">#FF0033</color>
+</resources>

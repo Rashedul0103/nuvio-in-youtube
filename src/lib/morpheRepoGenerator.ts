@@ -440,21 +440,39 @@ dependencies {
 `,
     },
     {
+      path: '.gitignore',
+      language: 'text',
+      summary: 'Git ignore rules for Gradle caches, build outputs, and local Android SDK paths.',
+      content: `.gradle/
+build/
+**/build/
+release-artifacts/
+local.properties
+*.iml
+.idea/
+.DS_Store
+`,
+    },
+    {
       path: '.github/workflows/build.yml',
       language: 'yaml',
-      summary: 'GitHub Actions workflow that builds and releases the .mpp bundle for Morphe Manager.',
-      content: `name: Build Morphe Patch Bundle
+      summary: 'Turnkey GitHub Actions workflow: builds .mpp with JDK 17 + Android SDK + Gradle 8.12, generates checksums & metadata, and publishes a Latest Release on every push to main.',
+      content: `name: Build and Publish Morphe Patch Bundle
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: morphe-patch-\${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
-  build:
+  build-and-publish:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -466,17 +484,56 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
+      - name: Set up Android SDK (API 34)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 34 and build-tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle 8.12
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
 
       - name: Build Android Patch Bundle (.mpp)
-        run: ./gradlew buildAndroid
+        run: gradle buildAndroid --no-daemon --stacktrace
 
-      - name: Publish Release Bundle
+      - name: Prepare release artifacts and checksums
+        id: meta
+        run: |
+          VERSION="v1.0.\${{ github.run_number }}"
+          echo "version=\${VERSION}" >> "\$GITHUB_OUTPUT"
+          mkdir -p release-artifacts
+          cp patches/build/libs/*.mpp release-artifacts/
+          if [ -f patches-list.json ]; then
+            cp patches-list.json release-artifacts/
+          elif [ -f patches/build/patches-list.json ]; then
+            cp patches/build/patches-list.json release-artifacts/
+          fi
+          MPP_PATH="\$(find release-artifacts -maxdepth 1 -name '*.mpp' | sort | head -n 1)"
+          if [ -z "\${MPP_PATH}" ]; then
+            echo "No .mpp bundle found in patches/build/libs/" >&2
+            exit 1
+          fi
+          MPP_FILE="\$(basename "\${MPP_PATH}")"
+          sha256sum "release-artifacts/\${MPP_FILE}" > release-artifacts/SHA256SUMS.txt
+          cat > release-artifacts/patches-bundle.json <<EOF
+          {
+            "version": "\${VERSION}",
+            "created_at": "\$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "download_url": "https://github.com/\${{ github.repository }}/releases/download/\${VERSION}/\${MPP_FILE}",
+            "description": "TubeStream Stremio inside YouTube patch bundle (build \${{ github.run_number }})"
+          }
+          EOF
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.\${{ github.run_number }}
-          files: patches/build/libs/*.mpp
+          tag_name: \${{ steps.meta.outputs.version }}
+          name: "TubeStream Patch \${{ steps.meta.outputs.version }}"
+          make_latest: 'true'
+          generate_release_notes: true
+          files: release-artifacts/*
 `,
     },
     {
@@ -514,7 +571,7 @@ Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (Grad
 
 ## Build & Add to Morphe Manager
 1. Push this repository to GitHub at \`https://github.com/${owner}/${repo}\`.
-2. Open the **Actions** tab and wait for **Build Morphe Patch Bundle** to publish a \`.mpp\` release.
+2. Open the **Actions** tab and wait for **Build and Publish Morphe Patch Bundle** to publish a \`.mpp\` release (plus \`patches-bundle.json\` and \`SHA256SUMS.txt\`).
 3. On your Vivo Android 12 phone, open **Morphe Manager → Settings → Patch Sources → Add Source** and enter:
    \`${owner}/${repo}\`
 4. Keep official \`MorpheApp/morphe-patches\` enabled alongside it.
