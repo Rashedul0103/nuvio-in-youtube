@@ -1,0 +1,333 @@
+import type {
+  InstalledAddon,
+  ResolvedHttpStream,
+  StremioCatalogDef,
+  StremioManifest,
+  StremioMetaDetail,
+  StremioMetaPreview,
+  StremioStreamItem,
+  StremioSubtitleTrack,
+} from '../types/stremio';
+
+export const PUBLIC_SUGGESTED_ADDONS = [
+  {
+    name: 'Cinemeta',
+    role: 'Official Stremio catalogs & metadata (movies and series)',
+    url: 'https://v3-cinemeta.stremio.com/manifest.json',
+  },
+  {
+    name: 'OpenSubtitles v3',
+    role: 'Official Stremio multi-language subtitle addon',
+    url: 'https://opensubtitles-v3.stremio.com/manifest.json',
+  },
+] as const;
+
+export function normalizeManifestUrl(input: string): string {
+  const trimmed = input.trim().replace(/^stremio:\/\//i, 'https://');
+  if (!trimmed) throw new Error('Paste a Stremio addon manifest link first.');
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error('That does not look like a valid HTTP/HTTPS or stremio:// link.');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('Only HTTP, HTTPS, and stremio:// manifest links are supported.');
+  }
+  if (!url.pathname.endsWith('/manifest.json')) {
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/manifest.json`;
+  }
+  return url.toString();
+}
+
+export function getAddonBaseUrl(manifestUrl: string): string {
+  return manifestUrl.replace(/\/manifest\.json(\?.*)?$/i, '').replace(/\/+$/, '');
+}
+
+/**
+ * Redacts private keys, tokens, or long base64 config segments in addon manifest URLs
+ * so keys never leak on-screen or in screenshots.
+ */
+export function redactManifestUrl(manifestUrl: string): string {
+  try {
+    const parsed = new URL(manifestUrl);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const redactedSegments = segments.map((seg) => {
+      if (seg === 'manifest.json') return seg;
+      if (seg.length > 14 || /[=|:%]/.test(seg) || /^[a-f0-9]{20,}$/i.test(seg)) {
+        return `${seg.slice(0, 4)}••••`;
+      }
+      return seg;
+    });
+    const hasQuery = parsed.search.length > 0;
+    return `${parsed.origin}/${redactedSegments.join('/')}${hasQuery ? '?••••' : ''}`;
+  } catch {
+    return '••••/manifest.json';
+  }
+}
+
+export function addonSupportsResource(
+  manifest: StremioManifest,
+  resourceName: string,
+  type?: string,
+  id?: string
+): boolean {
+  const resources = manifest.resources ?? [];
+  for (const res of resources) {
+    if (typeof res === 'string') {
+      if (res === resourceName) {
+        if (type && manifest.types && !manifest.types.includes(type)) return false;
+        return true;
+      }
+    } else if (res && res.name === resourceName) {
+      const types = res.types ?? manifest.types ?? [];
+      if (type && types.length > 0 && !types.includes(type)) continue;
+      if (id && res.idPrefixes && res.idPrefixes.length > 0) {
+        if (!res.idPrefixes.some((prefix) => id.startsWith(prefix))) continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+export function catalogSupportsExtra(catalog: StremioCatalogDef, extraName: string): boolean {
+  return Boolean(catalog.extra?.some((e) => e.name === extraName));
+}
+
+export function getCatalogGenreOptions(catalog: StremioCatalogDef): string[] {
+  const extra = catalog.extra?.find((e) => e.name === 'genre');
+  return Array.isArray(extra?.options) ? extra.options : [];
+}
+
+function buildResourceUrl(baseUrl: string, resourcePath: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/${resourcePath.replace(/^\/+/, '')}`;
+}
+
+function encodeExtra(extra: Record<string, string | number | undefined>): string {
+  const pairs: string[] = [];
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined && String(v).trim() !== '') {
+      pairs.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+    }
+  }
+  return pairs.join('&');
+}
+
+async function fetchJsonViaProxy<T>(url: string): Promise<T> {
+  const response = await fetch('/api/stremio/proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const payload = await response.json().catch(() => ({ error: 'Invalid server response.' }));
+  if (!response.ok) {
+    throw new Error(payload?.error || `Request failed (${response.status}).`);
+  }
+  return payload as T;
+}
+
+export async function fetchAddonManifest(rawUrl: string): Promise<InstalledAddon> {
+  const manifestUrl = normalizeManifestUrl(rawUrl);
+  const baseUrl = getAddonBaseUrl(manifestUrl);
+  const manifest = await fetchJsonViaProxy<StremioManifest>(manifestUrl);
+
+  if (!manifest || typeof manifest.id !== 'string' || typeof manifest.name !== 'string') {
+    throw new Error('This manifest is missing required Stremio fields (id and name).');
+  }
+
+  return {
+    manifestUrl,
+    baseUrl,
+    manifest,
+    installedAt: Date.now(),
+  };
+}
+
+export async function fetchCatalog(
+  addon: InstalledAddon,
+  catalog: StremioCatalogDef,
+  options?: { genre?: string; search?: string; skip?: number }
+): Promise<StremioMetaPreview[]> {
+  const extra = encodeExtra({
+    genre: options?.genre,
+    search: options?.search,
+    skip: options?.skip && options.skip > 0 ? options.skip : undefined,
+  });
+  const path = extra
+    ? `catalog/${encodeURIComponent(catalog.type)}/${encodeURIComponent(catalog.id)}/${extra}.json`
+    : `catalog/${encodeURIComponent(catalog.type)}/${encodeURIComponent(catalog.id)}.json`;
+  const url = buildResourceUrl(addon.baseUrl, path);
+  const data = await fetchJsonViaProxy<{ metas?: StremioMetaPreview[] }>(url);
+  if (!Array.isArray(data?.metas)) return [];
+  return data.metas.map((item) => ({ ...item, addonName: addon.manifest.name }));
+}
+
+export async function fetchMetaFromAddons(
+  addons: InstalledAddon[],
+  type: string,
+  id: string
+): Promise<{ meta: StremioMetaDetail | null; errors: string[] }> {
+  const candidates = addons.filter((a) => addonSupportsResource(a.manifest, 'meta', type, id));
+  const errors: string[] = [];
+
+  for (const addon of candidates) {
+    try {
+      const path = `meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`;
+      const data = await fetchJsonViaProxy<{ meta?: StremioMetaDetail }>(
+        buildResourceUrl(addon.baseUrl, path)
+      );
+      if (data?.meta) {
+        return { meta: { ...data.meta, addonName: addon.manifest.name }, errors };
+      }
+    } catch (err) {
+      errors.push(`${addon.manifest.name}: ${err instanceof Error ? err.message : 'Failed'}`);
+    }
+  }
+  return { meta: null, errors };
+}
+
+function parseQuality(text: string): string {
+  if (/2160p|4k|uhd/i.test(text)) return '4K';
+  if (/1080p|fhd/i.test(text)) return '1080p';
+  if (/720p|\bhd\b/i.test(text)) return '720p';
+  if (/480p|\bsd\b/i.test(text)) return '480p';
+  return 'Auto';
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  const gb = bytes / (1024 ** 3);
+  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`;
+  const mb = bytes / (1024 ** 2);
+  return `${Math.round(mb)} MB`;
+}
+
+function parseSizeLabel(text: string, videoSize?: number): string {
+  if (videoSize && videoSize > 0) return formatBytes(videoSize);
+  const match = text.match(/(\d+(?:\.\d+)?)\s*(GB|MB|GiB|MiB)/i);
+  if (match) return `${match[1]} ${match[2].replace('iB', 'B').toUpperCase()}`;
+  return '';
+}
+
+export interface StreamFetchResult {
+  streams: ResolvedHttpStream[];
+  skippedNonHttpCount: number;
+  addonErrors: { addonName: string; message: string }[];
+}
+
+export async function fetchStreamsFromAddons(
+  addons: InstalledAddon[],
+  type: string,
+  videoId: string
+): Promise<StreamFetchResult> {
+  const candidates = addons.filter((a) => addonSupportsResource(a.manifest, 'stream', type, videoId));
+  const streams: ResolvedHttpStream[] = [];
+  const addonErrors: { addonName: string; message: string }[] = [];
+  let skippedNonHttpCount = 0;
+
+  await Promise.all(
+    candidates.map(async (addon) => {
+      try {
+        const path = `stream/${encodeURIComponent(type)}/${encodeURIComponent(videoId)}.json`;
+        const data = await fetchJsonViaProxy<{ streams?: StremioStreamItem[] }>(
+          buildResourceUrl(addon.baseUrl, path)
+        );
+        const list = Array.isArray(data?.streams) ? data.streams : [];
+        for (const item of list) {
+          // Strict HTTP/HTTPS direct link only (includes debrid direct HTTP links).
+          // Torrents (infoHash) and magnet/non-HTTP entries are intentionally excluded.
+          const url = typeof item.url === 'string' ? item.url.trim() : '';
+          const isDirectHttp = /^https?:\/\//i.test(url) && !item.infoHash;
+          if (!isDirectHttp) {
+            skippedNonHttpCount += 1;
+            continue;
+          }
+          const combinedText = `${item.name ?? ''} ${item.title ?? ''} ${item.description ?? ''} ${
+            item.behaviorHints?.filename ?? ''
+          }`;
+          const titleLine =
+            (item.title || item.description || item.behaviorHints?.filename || 'Direct HTTP Stream')
+              .replace(/\n+/g, ' · ')
+              .trim();
+          streams.push({
+            addonId: addon.manifest.id,
+            addonName: addon.manifest.name,
+            url,
+            title: titleLine,
+            quality: parseQuality(combinedText),
+            sizeLabel: parseSizeLabel(combinedText, item.behaviorHints?.videoSize),
+            sourceLabel: (item.name || addon.manifest.name).replace(/\n+/g, ' ').trim(),
+            filename: item.behaviorHints?.filename,
+            notWebReady: item.behaviorHints?.notWebReady,
+            raw: item,
+          });
+        }
+      } catch (err) {
+        addonErrors.push({
+          addonName: addon.manifest.name,
+          message: err instanceof Error ? err.message : 'Unable to fetch streams.',
+        });
+      }
+    })
+  );
+
+  // Order highest quality first while preserving addon grouping
+  const rank: Record<string, number> = { '4K': 4, '1080p': 3, '720p': 2, '480p': 1, Auto: 0 };
+  streams.sort((a, b) => (rank[b.quality] ?? 0) - (rank[a.quality] ?? 0));
+
+  return { streams, skippedNonHttpCount, addonErrors };
+}
+
+export async function fetchSubtitlesFromAddons(
+  addons: InstalledAddon[],
+  type: string,
+  videoId: string
+): Promise<{ tracks: StremioSubtitleTrack[]; errors: string[] }> {
+  const candidates = addons.filter((a) => addonSupportsResource(a.manifest, 'subtitles', type, videoId));
+  const tracks: StremioSubtitleTrack[] = [];
+  const errors: string[] = [];
+
+  await Promise.all(
+    candidates.map(async (addon) => {
+      try {
+        const path = `subtitles/${encodeURIComponent(type)}/${encodeURIComponent(videoId)}.json`;
+        const data = await fetchJsonViaProxy<{
+          subtitles?: Array<{ id?: string; url?: string; lang?: string }>;
+        }>(buildResourceUrl(addon.baseUrl, path));
+        const list = Array.isArray(data?.subtitles) ? data.subtitles : [];
+        for (const sub of list) {
+          if (sub.url && /^https?:\/\//i.test(sub.url)) {
+            tracks.push({
+              id: `${addon.manifest.id}:${sub.id ?? sub.url}`,
+              url: sub.url,
+              lang: (sub.lang || 'unknown').toUpperCase(),
+              addonName: addon.manifest.name,
+            });
+          }
+        }
+      } catch (err) {
+        errors.push(`${addon.manifest.name}: ${err instanceof Error ? err.message : 'Failed'}`);
+      }
+    })
+  );
+
+  return { tracks, errors };
+}
+
+export function formatTimeSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function extractYear(releaseInfo?: string, year?: number | string): string {
+  if (year) return String(year);
+  if (!releaseInfo) return '';
+  const match = releaseInfo.match(/\d{4}/);
+  return match ? match[0] : releaseInfo;
+}
