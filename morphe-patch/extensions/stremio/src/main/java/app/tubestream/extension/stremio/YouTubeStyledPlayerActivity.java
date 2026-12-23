@@ -438,10 +438,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayPauseButton();
                 updateProgressUi();
-                if (isPlaying) scheduleControlsAutoHide();
+                    if (isPlaying) scheduleControlsAutoHide();
                 else main.removeCallbacks(hideControlsRunnable);
                 syncUiTicker();
                 syncProgressSaver();
+                syncNextCountdown();
             }
 
             @Override
@@ -549,9 +550,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         scheduleControlsAutoHide();
         syncUiTicker();
         syncProgressSaver();
-        if (nextVideoId != null && !nextVideoId.isEmpty() && libraryStore.getAutoplayNext()) {
-            main.postDelayed(nextCountdownTick, 1000L);
-        }
+        syncNextCountdown();
     }
 
     private LinearLayout buildBottomBar() {
@@ -831,6 +830,17 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         if (player != null && player.isPlaying() && libraryStore != null
             && libraryStore.getRememberProgress() && !isFinishing() && !isDestroyed()) {
             main.postDelayed(progressSaver, 15_000L);
+        }
+    }
+
+    private void syncNextCountdown() {
+        main.removeCallbacks(nextCountdownTick);
+        if (player != null && player.isPlaying() && nextVideoId != null && !nextVideoId.isEmpty()
+            && !nextBannerDismissed && libraryStore != null && libraryStore.getAutoplayNext()
+            && !isFinishing() && !isDestroyed()) {
+            main.postDelayed(nextCountdownTick, 1000L);
+        } else {
+            hideNextBanner();
         }
     }
 
@@ -1189,6 +1199,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         saveCurrentPosition();
         main.removeCallbacks(uiTick);
         main.removeCallbacks(progressSaver);
+        main.removeCallbacks(nextCountdownTick);
         if (player != null) player.pause();
     }
 
@@ -1201,6 +1212,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         main.removeCallbacks(hideControlsRunnable);
         main.removeCallbacks(hideHudRunnable);
         main.removeCallbacks(hideUnlockRunnable);
+        main.removeCallbacks(nextCountdownTick);
         saveCurrentPosition();
         executor.shutdownNow();
         if (player != null) { player.release(); player = null; }
