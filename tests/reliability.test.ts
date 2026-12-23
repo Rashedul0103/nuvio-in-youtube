@@ -79,3 +79,24 @@ test('generated Android templates keep redirect guards and truthful subtitle con
   assert.match(player.content, /private String formatMs\(long ms\)/);
   assert.doesNotMatch(player.content, /subtitleDelayMs|Sync delay|openSubtitleDelayDialog/);
 });
+
+
+test('generated standalone ExoPlayer matches the optimized SurfaceView player', () => {
+  const files = generateMorpheRepoFiles({
+    ...DEFAULT_PATCH_CONFIG,
+    playerMode: 'v1-standalone',
+    patchGroup: 'app.tubestream',
+  });
+  const player = files.find(file => file.path.endsWith('/YouTubeStyledPlayerActivity.java'));
+
+  assert.ok(player, 'YouTubeStyledPlayerActivity.java should be generated');
+  assert.match(player.content, /new SurfaceView\(this\)/);
+  assert.match(player.content, /DefaultLoadControl/);
+  assert.match(player.content, /setTargetBufferBytes\(\(lowRamDevice \? 48 : 96\) \* 1024 \* 1024\)/);
+  assert.match(player.content, /setHandleAudioBecomingNoisy\(true\)/);
+  assert.match(player.content, /syncUiTicker\(\)/);
+  assert.match(player.content, /main\.postDelayed\(this, 15_000L\)/);
+  assert.match(player.content, /buildCenterControls\(\)/);
+  assert.doesNotMatch(player.content, /androidx\.media3\.ui\.PlayerView/);
+  assert.doesNotMatch(player.content, /playerView\.setPlayer\(player\)/);
+});
