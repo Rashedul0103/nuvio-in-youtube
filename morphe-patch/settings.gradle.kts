@@ -5,11 +5,12 @@ pluginManagement {
         gradlePluginPortal()
         google()
         mavenCentral()
+        maven("https://jitpack.io")
     }
 }
 
 plugins {
-    id("software.morphe.patches") version "1.0.0"
+    id("software.morphe.patches") version "2.3.1"
 }
 
 include(":patches", ":extensions:stremio")

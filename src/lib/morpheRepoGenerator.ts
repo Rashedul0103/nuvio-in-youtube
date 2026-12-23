@@ -236,7 +236,7 @@ internal val PlayerSettingsMenuFingerprint = fingerprint {
   }));
 
   const versionsToml = `[versions]
-morphe-patcher = "1.3.2"
+morphe-patcher = "2.9.0"
 morphe-patches-library = "2.4.0"
 kotlin = "2.1.20"
 ${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.1"\n'}animalsniffer = "1.7.1"
@@ -342,11 +342,12 @@ pluginManagement {
         gradlePluginPortal()
         google()
         mavenCentral()
+        maven("https://jitpack.io")
     }
 }
 
 plugins {
-    id("software.morphe.patches") version "1.0.0"
+    id("software.morphe.patches") version "2.3.1"
 }
 
 include(":patches", ":extensions:stremio")
@@ -374,6 +375,7 @@ configure<app.morphe.patches.gradle.SettingsExtension> {
     repositories {
         google()
         mavenCentral()
+        maven("https://jitpack.io")
     }
 }
 `,
