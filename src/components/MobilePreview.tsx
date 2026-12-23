@@ -247,6 +247,10 @@ export function MobilePreview({
   const [searchSubmitted, setSearchSubmitted] = useState(false);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const searchDebounceRef = useRef<number | null>(null);
+  const searchRequestIdRef = useRef(0);
+  const detailsRequestIdRef = useRef(0);
+  const streamsRequestIdRef = useRef(0);
+  const subtitlesRequestIdRef = useRef(0);
 
   // Addons install state
   const [manifestInput, setManifestInput] = useState('');
@@ -583,6 +587,7 @@ export function MobilePreview({
   const executeSearch = async (rawQuery: string, saveRecent = true) => {
     const q = rawQuery.trim();
     if (!q) return;
+    const requestId = ++searchRequestIdRef.current;
     if (saveRecent) {
       setRecentSearches((prev) => [q, ...prev.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8));
     }
@@ -630,6 +635,7 @@ export function MobilePreview({
       })
     );
 
+    if (requestId !== searchRequestIdRef.current) return;
     setSearchResults(combined);
     setSearchErrors(errs);
     setSearchLoading(false);
@@ -644,9 +650,17 @@ export function MobilePreview({
   // Search-as-you-type debounce (450ms) once user types at least 2 characters
   useEffect(() => {
     if (searchDebounceRef.current) window.clearTimeout(searchDebounceRef.current);
-    if (stremioTab !== 'search') return;
+    if (stremioTab !== 'search') {
+      searchRequestIdRef.current += 1;
+      setSearchLoading(false);
+      return;
+    }
     const trimmed = searchQuery.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2) {
+      searchRequestIdRef.current += 1;
+      setSearchLoading(false);
+      return;
+    }
     searchDebounceRef.current = window.setTimeout(() => {
       executeSearch(trimmed, false);
     }, 450);
@@ -657,6 +671,9 @@ export function MobilePreview({
   }, [searchQuery, stremioTab]);
 
   const openDetails = async (item: StremioMetaPreview, autoStreams = false) => {
+    const requestId = ++detailsRequestIdRef.current;
+    streamsRequestIdRef.current += 1;
+    subtitlesRequestIdRef.current += 1;
     setSelectedPreview(item);
     setMetaDetail(null);
     setMetaErrors([]);
@@ -664,6 +681,7 @@ export function MobilePreview({
     setMetaLoading(true);
 
     const { meta, errors } = await fetchMetaFromAddons(addons, item.type, item.id);
+    if (requestId !== detailsRequestIdRef.current) return;
     setMetaLoading(false);
     setMetaErrors(errors);
     if (meta) {
@@ -687,6 +705,8 @@ export function MobilePreview({
     season?: number,
     episode?: number
   ) => {
+    const requestId = ++streamsRequestIdRef.current;
+    subtitlesRequestIdRef.current += 1;
     setStreamSheetTarget({ videoId, label, season, episode });
     setStreams([]);
     setStreamFilter('all');
@@ -695,6 +715,7 @@ export function MobilePreview({
     setStreamsLoading(true);
 
     const result = await fetchStreamsFromAddons(addons, targetItem.type, videoId);
+    if (requestId !== streamsRequestIdRef.current) return;
     setStreams(result.streams);
     setSkippedTorrents(result.skippedNonHttpCount);
     setStreamErrors(result.addonErrors);
@@ -723,9 +744,11 @@ export function MobilePreview({
       episode: streamSheetTarget.episode,
       initialPos: saved?.positionSec ?? 0,
     });
+    const requestId = ++subtitlesRequestIdRef.current;
     setSubtitlesLoading(true);
     setAddonSubtitles([]);
     const subs = await fetchSubtitlesFromAddons(addons, selectedPreview.type, streamSheetTarget.videoId);
+    if (requestId !== subtitlesRequestIdRef.current) return;
     setAddonSubtitles(subs.tracks);
     setSubtitlesLoading(false);
   };
@@ -779,7 +802,7 @@ export function MobilePreview({
     a.href = url;
     a.download = 'tubestream-backup.json';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showNotice('Backup downloaded');
   };
 
@@ -942,6 +965,17 @@ export function MobilePreview({
     }
   };
 
+  useEffect(() => {
+    if (!selectedPreview) {
+      detailsRequestIdRef.current += 1;
+      streamsRequestIdRef.current += 1;
+      subtitlesRequestIdRef.current += 1;
+      setMetaLoading(false);
+      setStreamsLoading(false);
+      setSubtitlesLoading(false);
+    }
+  }, [selectedPreview]);
+
   const activeMeta = metaDetail ?? selectedPreview;
   const seasonList = useMemo(() => {
     const eps = metaDetail?.videos ?? [];
@@ -970,8 +1004,8 @@ export function MobilePreview({
 
   const nextEpisode = findNextEpisode();
   const hasStreamAddon = enabledAddons.some((a) => addonSupportsResource(a.manifest, 'stream'));
-  const isSaved = activeMeta ? library.some((l) => l.id === activeMeta.id) : false;
-  const isHeroSaved = activeHero ? library.some((l) => l.id === activeHero.id) : false;
+  const isSaved = activeMeta ? library.some((l) => l.id === activeMeta.id && l.type === activeMeta.type) : false;
+  const isHeroSaved = activeHero ? library.some((l) => l.id === activeHero.id && l.type === activeHero.type) : false;
 
   const isNuvioFullHero =
     hostView === 'stremio' &&
@@ -1036,20 +1070,6 @@ export function MobilePreview({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {patchConfig.placement === 'top-bar' && (
-                <button
-                  onClick={() => {
-                    setHostView('stremio');
-                    setStremioTab('home');
-                    setSelectedPreview(null);
-                  }}
-                  aria-label="Open Nuvio / Stremio"
-                  className="h-8 px-2.5 rounded-full bg-[var(--yt-surface)] hover:bg-[var(--yt-accent)] hover:text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Puzzle className="h-3.5 w-3.5" />
-                  <span>Nuvio</span>
-                </button>
-              )}
               <button
                 onClick={openSearchTab}
                 aria-label="Search"
@@ -1134,16 +1154,10 @@ export function MobilePreview({
             <div className="p-4 space-y-4">
               <div className="rounded-xl bg-[var(--yt-surface)] p-4 space-y-2.5">
                 <p className="text-sm font-semibold">
-                  {patchConfig.placement === 'logo-slot'
-                    ? 'Tap the top-left YouTube logo'
-                    : 'Tap the Nuvio button inside YouTube'}
+                  'Tap the top-left YouTube logo'
                 </p>
                 <p className="text-xs text-[var(--yt-muted)] leading-relaxed">
-                  {patchConfig.placement === 'logo-slot'
-                    ? 'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
-                    : patchConfig.placement === 'top-bar'
-                    ? 'The Nuvio button sits right beside Search in YouTube’s top bar so official Morphe bottom-bar patches keep working unchanged.'
-                    : 'The Nuvio row sits inside YouTube’s “You” tab so neither bar is modified.'}
+                  'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
                 </p>
                 <button
                   onClick={() => {
@@ -1533,6 +1547,8 @@ export function MobilePreview({
                         onChange={(e) => {
                           setSearchQuery(e.target.value);
                           if (!e.target.value.trim()) {
+                            searchRequestIdRef.current += 1;
+                            setSearchLoading(false);
                             setSearchSubmitted(false);
                             setSearchResults([]);
                             setSearchErrors([]);

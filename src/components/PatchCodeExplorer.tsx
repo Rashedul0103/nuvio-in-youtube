@@ -107,7 +107,7 @@ export function PatchCodeExplorer({
               }
               className="accent-[#FF0033] h-4 w-4"
             />
-            <span>Reuse YouTube player (no Media3 AARs)</span>
+            <span>Use Android VideoView fallback (no Media3 AARs)</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -116,7 +116,7 @@ export function PatchCodeExplorer({
               onChange={(e) => onConfigChange({ ...config, reuseHostOverlay: e.target.checked })}
               className="accent-[#FF0033] h-4 w-4"
             />
-            <span>Reuse YT CC/Gear buttons & icons</span>
+            <span>Reuse YouTube icon assets where available</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -127,17 +127,9 @@ export function PatchCodeExplorer({
             />
             <span>Use built-in org.json (no Gson)</span>
           </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.skipOfficialVideoIdLookups}
-              onChange={(e) =>
-                onConfigChange({ ...config, skipOfficialVideoIdLookups: e.target.checked })
-              }
-              className="accent-[#FF0033] h-4 w-4"
-            />
-            <span>Skip SponsorBlock/RYD on Stremio IDs</span>
-          </label>
+          <span className="inline-flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+            SponsorBlock/RYD bypass is not wired into the current patch.
+          </span>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -147,15 +139,9 @@ export function PatchCodeExplorer({
             />
             <span>Encrypt manifest URLs (Keystore AES-256-GCM)</span>
           </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={config.syncYouTubeTheme}
-              onChange={(e) => onConfigChange({ ...config, syncYouTubeTheme: e.target.checked })}
-              className="accent-[#FF0033] h-4 w-4"
-            />
-            <span>Sync YouTube light & dark theme</span>
-          </label>
+          <span className="inline-flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+            Theme sync is always handled by the Activity lifecycle hook.
+          </span>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"

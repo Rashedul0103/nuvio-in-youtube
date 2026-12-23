@@ -10,38 +10,38 @@ const MATRIX_ROWS = [
   {
     officialPatch: 'Navigation bar (hide/reorder tabs, floating glass)',
     logoSlot: { level: 'safe', note: 'Untouched — reuses existing top-left logo slot with zero visual change.' },
-    topBar: { level: 'safe', note: 'Untouched — injects into top toolbar menu only.' },
-    youMenu: { level: 'safe', note: 'Untouched — lives inside You menu list.' },
+    topBar: { level: 'caution', note: 'Unavailable: no verified top-menu host fingerprint is included.' },
+    youMenu: { level: 'caution', note: 'Unavailable: the current hook does not insert a You-menu row.' },
   },
   {
     officialPatch: 'Custom branding (YouTube / Premium / custom logo)',
     logoSlot: { level: 'safe', note: 'Brand-agnostic — keeps whichever logo Morphe displays and attaches click handler.' },
-    topBar: { level: 'safe', note: 'Zero overlap.' },
-    youMenu: { level: 'safe', note: 'Zero overlap.' },
+    topBar: { level: 'caution', note: 'Not implemented in the verified patch.' },
+    youMenu: { level: 'caution', note: 'Not implemented in the verified patch.' },
   },
   {
     officialPatch: 'Hide Shorts / Hide Create button',
     logoSlot: { level: 'safe', note: 'Zero overlap.' },
-    topBar: { level: 'safe', note: 'Zero overlap.' },
-    youMenu: { level: 'safe', note: 'Zero overlap.' },
+    topBar: { level: 'caution', note: 'Not implemented in the verified patch.' },
+    youMenu: { level: 'caution', note: 'Not implemented in the verified patch.' },
   },
   {
     officialPatch: 'SponsorBlock & Return YouTube Dislike',
-    logoSlot: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
-    topBar: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
-    youMenu: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
+    logoSlot: { level: 'caution', note: 'No dedicated SponsorBlock/Return YouTube Dislike bypass hook is generated; test these integrations before relying on compatibility.' },
+    topBar: { level: 'caution', note: 'No top-menu hook is generated.' },
+    youMenu: { level: 'caution', note: 'No You-menu row hook is generated.' },
   },
   {
     officialPatch: 'Theme / Dark AMOLED / Custom colors',
     logoSlot: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
-    topBar: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
-    youMenu: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
+    topBar: { level: 'caution', note: 'Not available in the current integration.' },
+    youMenu: { level: 'caution', note: 'Not available in the current integration.' },
   },
   {
     officialPatch: 'GmsCore / MicroG support (non-rooted Vivo)',
     logoSlot: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
-    topBar: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
-    youMenu: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
+    topBar: { level: 'caution', note: 'No top-menu entry is generated.' },
+    youMenu: { level: 'caution', note: 'No You-menu row is generated.' },
   },
 ];
 
@@ -80,7 +80,7 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 max-w-2xl gap-4">
           {(
             [
               {
@@ -88,18 +88,6 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
                 title: 'Top-left logo slot',
                 verdict: 'Recommended default',
                 desc: 'Zero visual change — keeps your YouTube, Premium, or custom Morphe logo untouched and turns tapping it into the Nuvio launcher via ID, description, leftmost-child geometry, and hierarchy listeners.',
-              },
-              {
-                id: 'top-bar' as const,
-                title: 'Top action bar icon',
-                verdict: 'Low conflict',
-                desc: 'Places a separate Nuvio button beside Search in YouTube’s top toolbar. Never modifies bottom tab indices.',
-              },
-              {
-                id: 'you-menu' as const,
-                title: 'You menu entry',
-                verdict: 'Safest fallback',
-                desc: 'Adds a clean row inside the You/Library screen. Survives even aggressive top-bar and bottom-bar redesigns.',
               },
             ]
           ).map((opt) => {
@@ -135,8 +123,8 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
               <tr className="border-b border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161616] text-xs font-semibold text-neutral-700 dark:text-neutral-200">
                 <th className="py-3 px-4 w-[28%]">Official Morphe Patch</th>
                 <th className="py-3 px-4 w-[24%]">Top-left logo slot</th>
-                <th className="py-3 px-4 w-[24%]">Top bar icon</th>
-                <th className="py-3 px-4 w-[24%]">You menu entry</th>
+                <th className="py-3 px-4 w-[24%]">Top bar icon (unavailable)</th>
+                <th className="py-3 px-4 w-[24%]">You menu (unavailable)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-200 dark:divide-white/10 bg-white dark:bg-[#121212]">

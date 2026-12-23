@@ -110,10 +110,8 @@ export function saveWatchedIds(map: Record<string, boolean>): void {
 
 export function loadPatchConfig(): PatchConfig {
   const saved = readJson<Partial<PatchConfig> & { placement?: string }>(KEYS.config, {});
-  const validPlacement =
-    saved.placement === 'logo-slot' || saved.placement === 'top-bar' || saved.placement === 'you-menu'
-      ? saved.placement
-      : 'logo-slot';
+  // Only the lifecycle-backed top-left entry point is currently verified.
+  const validPlacement = 'logo-slot' as const;
   return { ...DEFAULT_PATCH_CONFIG, ...saved, placement: validPlacement };
 }
 

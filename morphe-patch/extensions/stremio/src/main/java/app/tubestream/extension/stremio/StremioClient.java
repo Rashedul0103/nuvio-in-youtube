@@ -336,6 +336,48 @@ public final class StremioClient {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean isSafeRedirectTarget(URL target) {
+        String protocol = target.getProtocol();
+        if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) return false;
+        if (target.getUserInfo() != null) return false;
+        String host = target.getHost().replace("[", "").replace("]", "").toLowerCase(java.util.Locale.US);
+        if (host.equals("localhost") || host.endsWith(".localhost")
+            || host.endsWith(".local") || host.endsWith(".internal")) return false;
+        try {
+            java.net.InetAddress[] addresses = java.net.InetAddress.getAllByName(host);
+            if (addresses.length == 0) return false;
+            for (java.net.InetAddress address : addresses) {
+                if (isRestrictedAddress(address)) return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+    private static boolean isRestrictedAddress(java.net.InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+            || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+            || address.isMulticastAddress()) return true;
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 4) {
+            int a = bytes[0] & 255, b = bytes[1] & 255, c = bytes[2] & 255;
+            return a == 0 || a == 10 || a == 127
+                || (a == 100 && b >= 64 && b <= 127)
+                || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && (b == 0 || b == 168))
+                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+                || (a == 203 && b == 0 && c == 113) || a >= 224;
+        }
+        if (bytes.length == 16) {
+            int first = ((bytes[0] & 255) << 8) | (bytes[1] & 255);
+            return (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff
+                || (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d
+                    && bytes[3] == (byte) 0xb8);
+        }
+        return true;
+    }
+
     private Result<JSONObject> getJson(String targetUrl) {
         String current = targetUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -356,7 +398,15 @@ public final class StremioClient {
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.isEmpty()) return Result.fail("Invalid redirect from addon.");
-                    current = new URL(new URL(current), loc).toString();
+                    URL redirected = new URL(new URL(current), loc);
+                    if ("https".equalsIgnoreCase(new URL(current).getProtocol())
+                        && "http".equalsIgnoreCase(redirected.getProtocol())) {
+                        return Result.fail("Blocked HTTPS-to-HTTP addon redirect.");
+                    }
+                    if (!isSafeRedirectTarget(redirected)) {
+                        return Result.fail("Blocked redirect to a private or reserved network address.");
+                    }
+                    current = redirected.toString();
                     continue;
                 }
                 if (code < 200 || code >= 300) {
@@ -369,7 +419,7 @@ public final class StremioClient {
                     String line;
                     int total = 0;
                     while ((line = reader.readLine()) != null) {
-                        total += line.length();
+                        total += line.getBytes(StandardCharsets.UTF_8).length + 1;
                         if (total > 5 * 1024 * 1024) return Result.fail("Addon response exceeded 5 MB limit.");
                         body.append(line);
                     }

@@ -149,12 +149,31 @@ export async function fetchAddonManifest(rawUrl: string): Promise<InstalledAddon
 }
 
 const CATALOG_CACHE_PREFIX = 'tubestream_cat_cache_';
+const CATALOG_STALE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Hash the full manifest URL so addons that reuse a manifest ID cannot collide.
+// The raw URL may contain provider/debrid tokens, so it must not become a localStorage key.
+function hashCacheIdentity(value: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${first.toString(16).padStart(8, '0')}${second.toString(16).padStart(8, '0')}${value.length.toString(16)}`;
+}
 
 function readCatalogCache(key: string): StremioMetaPreview[] | null {
   try {
-    const raw = localStorage.getItem(`${CATALOG_CACHE_PREFIX}${key}`);
+    const storageKey = `${CATALOG_CACHE_PREFIX}${key}`;
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { items?: StremioMetaPreview[] };
+    const parsed = JSON.parse(raw) as { ts?: number; items?: StremioMetaPreview[] };
+    if (!Number.isFinite(parsed?.ts) || Date.now() - Number(parsed.ts) > CATALOG_STALE_MAX_AGE_MS) {
+      localStorage.removeItem(storageKey);
+      return null;
+    }
     return Array.isArray(parsed?.items) ? parsed.items : null;
   } catch {
     return null;
@@ -179,7 +198,7 @@ export async function fetchCatalogWithCache(
     search: options?.search,
     skip: options?.skip && options.skip > 0 ? options.skip : undefined,
   });
-  const cacheKey = `${addon.manifest.id}:${catalog.type}:${catalog.id}:${extra}`;
+  const cacheKey = `${hashCacheIdentity(addon.manifestUrl)}:${catalog.type}:${catalog.id}:${extra}`;
   try {
     const items = await fetchCatalog(addon, catalog, options);
     if (!options?.search && !options?.skip) {

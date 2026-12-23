@@ -23,7 +23,7 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       label: 'Extension Java bytecode (dex)',
       kb: reuseHostPlayer ? 48 : 56,
       note: reuseHostPlayer
-        ? 'Full Nuvio-style UI + caching + backup + VideoView/external player fallback'
+        ? 'Full Nuvio-style UI + caching + backup + Android VideoView/external player fallback (no Media3)'
         : 'Full Nuvio-style UI + caching + SAF backup + Media3 player wrapper',
     },
     {
@@ -37,14 +37,14 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       label: 'Video player runtime',
       kb: reuseHostPlayer ? 0 : 4950,
       note: reuseHostPlayer
-        ? 'Reuses YouTube player + VideoView + external player handoff'
+        ? 'Uses Android VideoView + external player handoff; no YouTube player launcher is registered'
         : 'Bundles Media3 ExoPlayer + HLS + DataSource + UI (MKV, AC3, proxyHeaders, .srt/.vtt)',
     },
     {
       label: 'Icons & color resources',
       kb: config.reuseHostOverlay ? 0 : 18,
       note: config.reuseHostOverlay
-        ? 'Reuses YouTube drawables (CC, gear, back, play) & Morphe theme colors'
+        ? 'Reuses YouTube-provided icon assets and Morphe theme colors where available'
         : 'Bundles custom XML vector icon & color tokens',
     },
     {
@@ -99,90 +99,83 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
   const sizeEst = estimateExtensionSize(config);
 
   const placementLabel =
-    config.placement === 'logo-slot'
-      ? 'Top-Left Logo Tap (Recommended — zero visual change; keeps YouTube, Premium, or any custom Morphe logo intact)'
-      : config.placement === 'top-bar'
-      ? 'Top Action Bar Icon (Update-safe — leaves bottom navigation bar untouched)'
-      : 'You Tab Entry (Safest update-safe fallback — zero bar modification)';
+    "Verified MainActivity lifecycle hook — top-left logo tap interceptor";
 
-  const placementKotlinHook =
-    config.placement === 'logo-slot'
-      ? `// Strategy: LOGO-SLOT (Recommended — brand-agnostic top-left toolbar slot hook; survives Morphe Custom Branding)
-        TopBarLogoFingerprint.methodOrNull?.addInstruction(
-            0,
-            "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachLogoEntry(Landroid/view/ViewGroup;)V"
-        )`
-      : config.placement === 'top-bar'
-      ? `// Strategy: TOP-BAR (Update-safe — leaves YouTube bottom nav & Morphe Hide/Reorder patches untouched)
-        TopBarMenuFingerprint.methodOrNull?.addInstruction(
-            0,
-            "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachTopBarEntry(Ljava/lang/Object;)V"
-        )`
-      : `// Strategy: YOU-MENU (Safest update-safe fallback — zero modification to top or bottom bars)
-        YouMenuEntryFingerprint.methodOrNull?.addInstruction(
-            0,
-            "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachYouMenuEntry(Landroid/content/Context;)V"
-        )`;
+  // Generated patch sources stay aligned with the checked-in lifecycle integration.
+  const placementKotlinHook = `
+        val hostClassDef = MainActivityTargets.ACTIVITY_DESCRIPTORS
+            .firstNotNullOfOrNull { descriptor -> classDefByOrNull(descriptor) }
+            ?: throw PatchException("Could not locate YouTube MainActivity/WatchWhileActivity in APK.")
 
-  const hostOverlayHooksKotlin = reuseHostOverlay
-    ? `
-        // Optional host overlay hooks use methodOrNull so a YouTube update never breaks patching
-        PlayerCaptionButtonFingerprint.methodOrNull?.addInstructions(
-            0,
-            """
-                invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->onHostCaptionButtonClicked(Landroid/view/View;)Z
-                move-result v0
-                if-eqz v0, :continue_yt_cc
-                return-void
-                :continue_yt_cc
-            """
-        )
+        var currentClass = hostClassDef
+        var resolvedClassType: String? = null
+        var resolvedMethodTriple: Triple<String, List<String>, String>? = null
+        val visited = mutableSetOf<String>()
 
-        PlayerSettingsMenuFingerprint.methodOrNull?.addInstructions(
-            0,
-            """
-                invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->onHostSettingsButtonClicked(Landroid/view/View;)Z
-                move-result v0
-                if-eqz v0, :continue_yt_settings
-                return-void
-                :continue_yt_settings
-            """
-        )`
-    : '';
+        while (visited.add(currentClass.type)) {
+            if (currentClass.type.startsWith("Landroid/")) break
+            val match = MainActivityTargets.LIFECYCLE_METHODS.firstOrNull { (name, params, ret) ->
+                currentClass.methods.any { method ->
+                    method.name == name &&
+                        method.returnType == ret &&
+                        method.parameterTypes.map { it.toString() } == params &&
+                        !Modifier.isStatic(method.accessFlags) &&
+                        !Modifier.isAbstract(method.accessFlags) &&
+                        !Modifier.isNative(method.accessFlags) &&
+                        method.implementation != null &&
+                        method.implementation!!.registerCount >= 1 + method.parameterTypes.size
+                }
+            }
+            if (match != null) {
+                resolvedClassType = currentClass.type
+                resolvedMethodTriple = match
+                break
+            }
+            currentClass = currentClass.superclass?.let { classDefByOrNull(it) } ?: break
+        }
 
-  const fingerprintBlock =
-    config.placement === 'logo-slot'
-      ? `internal val TopBarLogoFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/view/ViewGroup;")
-    strings("youtube_logo", "toolbar_logo")
-}`
-      : config.placement === 'top-bar'
-      ? `internal val TopBarMenuFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/view/Menu;")
-    strings("menu_search", "menu_cast")
-}`
-      : `internal val YouMenuEntryFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/content/Context;")
-    strings("library_tab", "history_setting")
+        val targetType = resolvedClassType
+            ?: throw PatchException("Could not locate a supported YouTube lifecycle method.")
+        val (methodName, params, ret) = resolvedMethodTriple!!
+        val targetClass = mutableClassDefBy(targetType)
+        val targetMethod = targetClass.methods.first { method ->
+            method.name == methodName &&
+                method.returnType == ret &&
+                method.parameterTypes.map { it.toString() } == params &&
+                !Modifier.isStatic(method.accessFlags) &&
+                method.implementation != null
+        }
+        val hook = "invoke-static/range {p0 .. p0}, L${pkgPath}/extension/stremio/StremioExtension;->onHostActivityResume(Landroid/app/Activity;)V"
+
+        if (methodName == "onResume" || methodName == "onPostCreate" || methodName == "onStart") {
+            targetMethod.addInstruction(0, hook)
+        } else {
+            val returns = targetMethod.implementation!!.instructions.toList()
+                .mapIndexedNotNull { index, instruction ->
+                    if (instruction.opcode.name.startsWith("return", ignoreCase = true)) index else null
+                }
+                .asReversed()
+            if (returns.isEmpty()) throw PatchException("No return instruction found in $targetType->$methodName.")
+            for (index in returns) {
+                targetMethod.replaceInstruction(index, hook)
+                targetMethod.addInstruction(index + 1, "return-void")
+            }
+        }
+  `;
+  const hostOverlayHooksKotlin = "";
+  const fingerprintBlock = `internal object MainActivityTargets {
+    val ACTIVITY_DESCRIPTORS = listOf(
+        "Lcom/google/android/apps/youtube/app/watchwhile/MainActivity;",
+        "Lcom/google/android/apps/youtube/app/watchwhile/WatchWhileActivity;"
+    )
+    val LIFECYCLE_METHODS = listOf(
+        Triple("onResume", emptyList<String>(), "V"),
+        Triple("onPostCreate", listOf("Landroid/os/Bundle;"), "V"),
+        Triple("onStart", emptyList<String>(), "V"),
+        Triple("onCreate", listOf("Landroid/os/Bundle;"), "V")
+    )
 }`;
-
-  const overlayFingerprints = reuseHostOverlay
-    ? `
-internal val PlayerCaptionButtonFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/view/View;")
-    strings("captions_button", "player_overlays_captions")
-}
-
-internal val PlayerSettingsMenuFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/view/View;")
-    strings("player_overflow_menu", "menu_settings")
-}`
-    : '';
+  const overlayFingerprints = "";
 
   const manifestSnippet = `        document("AndroidManifest.xml").use { document ->
             val appNode = document.getElementsByTagName("application").item(0)
@@ -238,7 +231,7 @@ internal val PlayerSettingsMenuFingerprint = fingerprint {
   const versionsToml = `[versions]
 morphe-patcher = "2.9.0"
 morphe-patches-library = "2.4.0"
-smali = "3.0.9"
+smali = "a68ae1212f"
 kotlin = "2.1.20"
 ${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.1"\n'}animalsniffer = "1.7.1"
 
@@ -246,7 +239,7 @@ ${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.
 morphe-patcher = { module = "io.github.morpheapp:morphe-patcher", version.ref = "morphe-patcher" }
 morphe-patches-library = { module = "io.github.morpheapp:morphe-patches-library", version.ref = "morphe-patches-library" }
 morphe-extensions-library = { module = "io.github.morpheapp:morphe-extensions-library", version.ref = "morphe-patches-library" }
-smali = { module = "com.android.tools.smali:smali", version.ref = "smali" }
+smali = { module = "com.github.MorpheApp.smali:smali", version.ref = "smali" }
 ${useOrgJson ? '' : 'gson = { module = "com.google.code.gson:gson", version.ref = "gson" }\n'}${
     reuseHostPlayer
       ? ''
@@ -436,33 +429,29 @@ animalsniffer {
 import app.morphe.patcher.fingerprint
 
 /**
- * Fingerprints reuse YouTube's own UI & overlay controls instead of duplicating assets.
- * Placement strategy: ${placementLabel}
+ * Verified YouTube lifecycle targets. No guessed resource/string fingerprints.
  */
 ${fingerprintBlock}
-${overlayFingerprints}
-
-internal val YouTubeThemeCheckFingerprint = fingerprint {
-    returns("Z")
-    parameters("Landroid/content/Context;")
-    strings("app_theme_appearance_dark", "dark_theme_enabled")
-}
 `,
     },
     {
       path: `patches/src/main/kotlin/${pkgPath}/youtube/stremio/StremioPatch.kt`,
       language: 'kotlin',
-      summary: 'Update-safe Morphe bytecodePatch and resourcePatch using methodOrNull guards so YouTube/patch updates never crash.',
+      summary: 'Morphe bytecode/resource patch using a verified YouTube Activity lifecycle hook, with explicit build failure when the supported target is missing.',
       content: `package ${pkg}.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
+import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.Document
+import java.lang.reflect.Modifier
 
 internal val stremioResourcePatch = resourcePatch(
     description = "Registers Stremio activities while reusing YouTube's existing drawables and theme tokens."
@@ -511,14 +500,6 @@ val stremioIntegrationPatch = bytecodePatch(
 
     execute {
         ${placementKotlinHook}
-${hostOverlayHooksKotlin}
-
-        if (${config.syncYouTubeTheme ? 'true' : 'false'}) {
-            YouTubeThemeCheckFingerprint.methodOrNull?.addInstruction(
-                0,
-                "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->syncHostTheme(Landroid/content/Context;)V"
-            )
-        }
     }
 }
 `,
@@ -689,7 +670,7 @@ jobs:
 
 | Concern | Solution |
 |---|---|
-| **YouTube & Morphe updates** | Defaults to tapping YouTube's existing **top-left logo slot** with **zero visual changes** — ID, description, and leftmost-child position fallbacks plus hierarchy listeners keep it working even when Morphe Custom Branding shows Premium or a custom logo. All hooks use \`methodOrNull\` and \`Throwable\` guards. |
+| **YouTube & Morphe updates** | Uses the supported YouTube Activity lifecycle hook and a guarded top-left logo tap interceptor. The build fails clearly when no supported host Activity/lifecycle method is found. |
 | **Video Playback** | **Media3 ExoPlayer** (recommended default) with \`DefaultHttpDataSource\` custom \`proxyHeaders\`, HLS, MKV, multi-audio, playback speed, \`.srt\`/\`.vtt\` subtitles, plus **"Open in external player"** (VLC/MX/mpv) fallback. |
 | **Direct HTTP only** | Strict direct HTTP/HTTPS filtering skips torrent/\`infoHash\` entries cleanly. |
 | **Speed & Offline Resilience** | \`PosterLoader\` memory \`LruCache\` + 30 MB SHA-256 disk cache; \`StremioClient\` 15-min catalog & 1-hr meta disk TTL cache with stale fallback + tight 5s/9s timeouts. Streams are never cached. |
@@ -707,8 +688,8 @@ Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (**${
 
 ## Configuration
 - **Entry Placement:** ${placementLabel}
-- **Player Mode:** ${reuseHostPlayer ? 'Ultra-light fallback (YouTube host player + VideoView + external player handoff)' : 'Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)'}
-- **Overlay Buttons:** ${reuseHostOverlay ? 'Reuses YouTube CC, Settings gear, Back, Next, Fullscreen & ripples' : 'Custom fallback resources'}
+- **Player Mode:** ${reuseHostPlayer ? 'Android VideoView fallback (no Media3; codec and track support depend on the platform player)' : 'Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)'}
+- **Overlay Buttons:** ${reuseHostOverlay ? 'Reuses YouTube icon assets and theme drawables where available' : 'Custom fallback resources'}
 - **JSON Parser:** ${useOrgJson ? 'Android built-in org.json (0 KB)' : 'Gson (~285 KB)'}
 - **Target YouTube Version:** \`${ytVersion}\`
 - **Manifest Encryption:** \`${config.encryptManifestUrls ? 'Enabled (Android Keystore AES-256-GCM)' : 'Disabled (MODE_PRIVATE only)'}\`
@@ -717,7 +698,7 @@ Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (**${
 ## Update-Safe Tips
 1. Always patch with the **same signing keystore** in Morphe Manager so your addons, collections, and watch progress persist across updates.
 2. Periodically tap **Settings → Export backup (JSON)** to save an extra copy via Android's file picker.
-3. All patch hooks use \`methodOrNull\` and \`Throwable\` guards so YouTube or Morphe updates never crash the app.
+3. The generated patch resolves a supported YouTube Activity lifecycle method and fails clearly when the target is not present.
 
 ## Build & Add to Morphe Manager
 1. Push this repository to GitHub at \`https://github.com/${owner}/${repo}\`.

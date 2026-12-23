@@ -48,20 +48,8 @@ const PLACEMENT_OPTIONS: {
   {
     id: 'logo-slot',
     label: 'Top-left logo slot',
-    risk: 'Recommended',
-    note: 'Zero visual change — keeps YouTube, Premium, or any custom Morphe logo intact; tapping it opens Nuvio.',
-  },
-  {
-    id: 'top-bar',
-    label: 'Top action bar icon',
-    risk: 'Low conflict',
-    note: 'Adds a separate button beside Search. Leaves YouTube’s bottom navigation bar untouched.',
-  },
-  {
-    id: 'you-menu',
-    label: 'You menu entry',
-    risk: 'Safest fallback',
-    note: 'Places Nuvio inside the You/Library menu. Zero touch on top or bottom bars.',
+    risk: 'Verified integration',
+    note: 'Uses the YouTube Activity lifecycle hook and guarded logo-tap interceptor. Alternative menu fingerprints remain unavailable until verified.',
   },
 ];
 
@@ -255,10 +243,10 @@ export default function App() {
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div className="space-y-0.5">
                     <h2 className="font-display text-base font-semibold">
-                      Reuse YouTube components to stay lightweight
+                      Reuse host visuals to stay lightweight
                     </h2>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      Reuses YouTube’s player, CC caption button, Settings gear, theme colors, and Android’s built-in <span className="font-mono">org.json</span>.
+                      Reuses YouTube-provided icon assets and theme colors where available, plus Android’s built-in <span className="font-mono">org.json</span>. Standalone mode still uses Media3 ExoPlayer; it does not reuse YouTube’s video player.
                     </p>
                   </div>
                   <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -296,7 +284,6 @@ export default function App() {
                         playerMode: 'native-host-reuse',
                         reuseHostOverlay: true,
                         useAndroidOrgJson: true,
-                        skipOfficialVideoIdLookups: true,
                       }))
                     }
                     className={`p-4 rounded-xl border text-left space-y-1 transition-colors ${
@@ -310,7 +297,7 @@ export default function App() {
                       <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">~36 KB</span>
                     </div>
                     <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
-                      Uses Android’s built-in VideoView with external player handoff (VLC/MX/mpv) when YouTube’s player hook isn’t available.
+                      Uses Android’s built-in VideoView without Media3. External player handoff is available; codec and track support depends on Android’s platform player.
                     </p>
                   </button>
                 </div>
@@ -324,7 +311,7 @@ export default function App() {
                     <span>Direct HTTP & debrid only</span>
                   </div>
                   <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                    Follows the Stremio addon protocol while filtering out torrent/infoHash entries. In host-reuse mode, Stremio video IDs bypass SponsorBlock and RYD lookups automatically.
+                    Follows the Stremio addon protocol and filters torrent/infoHash entries. SponsorBlock and Return YouTube Dislike bypass integration is not currently wired into this patch.
                   </p>
                 </div>
 

@@ -115,6 +115,9 @@ export function YouTubePlayerOverlay({
   const gestureTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
   const dragStartRef = useRef<{ y: number; side: 'left' | 'right'; startVal: number; moved: boolean } | null>(null);
+  const lastProgressRef = useRef<{ videoId: string; second: number }>({ videoId, second: initialPositionSec });
+  const onNextEpisodeRef = useRef(onNextEpisode);
+  onNextEpisodeRef.current = onNextEpisode;
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialPositionSec);
@@ -162,6 +165,7 @@ export function YouTubePlayerOverlay({
     setNextCountdown(null);
     setNextCancelled(false);
     setCurrentTime(initialPositionSec);
+    lastProgressRef.current = { videoId, second: initialPositionSec };
   }, [stream.url, videoId, initialPositionSec]);
 
   useEffect(() => {
@@ -196,12 +200,12 @@ export function YouTubePlayerOverlay({
     if (nextCountdown === null) return;
     if (nextCountdown <= 0) {
       setNextCountdown(null);
-      onNextEpisode();
+      onNextEpisodeRef.current();
       return;
     }
     const timer = window.setTimeout(() => setNextCountdown((c) => (c === null ? null : c - 1)), 1000);
     return () => window.clearTimeout(timer);
-  }, [nextCountdown, onNextEpisode]);
+  }, [nextCountdown]);
 
   // Apply subtitle cue sizing cleanly via dynamic style only on video container class
   const subSizeClass =
@@ -426,7 +430,6 @@ export function YouTubePlayerOverlay({
           ref={videoRef}
           src={stream.url}
           playsInline
-          crossOrigin="anonymous"
           className="w-full h-full object-contain bg-black"
           style={{ filter: `brightness(${brightness})` }}
           onLoadedMetadata={handleLoadedMetadata}
@@ -445,7 +448,10 @@ export function YouTubePlayerOverlay({
             const t = videoRef.current.currentTime;
             const d = videoRef.current.duration || duration;
             setCurrentTime(t);
-            if (Math.floor(t) % 5 === 0) {
+            const checkpoint = lastProgressRef.current;
+            const movedBackwards = checkpoint.videoId !== videoId || t < checkpoint.second - 1;
+            if (movedBackwards || t - checkpoint.second >= 5) {
+              lastProgressRef.current = { videoId, second: t };
               onProgress(t, d);
             }
             if (
@@ -461,10 +467,9 @@ export function YouTubePlayerOverlay({
           }}
           onEnded={() => {
             onProgress(0, duration);
+            onEnded();
             if (hasNextEpisode && autoplayNext && !nextCancelled) {
               setNextCountdown(8);
-            } else {
-              onEnded();
             }
           }}
           onError={() => {
