@@ -1,6 +1,9 @@
 import express from 'express';
 import dns from 'node:dns/promises';
 import http from 'node:http';
+import https from 'node:https';
+import type { RequestOptions } from 'node:http';
+import { Readable } from 'node:stream';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,29 +18,95 @@ const FETCH_TIMEOUT_MS = 10_000;
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
 
+function ipv4ToNumber(ip: string): number {
+  return ip.split('.').reduce((value, part) => ((value << 8) | Number(part)) >>> 0, 0);
+}
+function inIpv4Cidr(ipNumber: number, network: number, prefix: number): boolean {
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return (ipNumber & mask) === (network & mask);
+}
 function isPrivateIp(ip: string): boolean {
   if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map(Number);
-    if (parts[0] === 10) return true;
-    if (parts[0] === 127) return true;
-    if (parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-    return false;
+    const value = ipv4ToNumber(ip);
+    const blocked: Array<[number, number]> = [
+      [0x00000000, 8], [0x0a000000, 8], [0x64400000, 10],
+      [0x7f000000, 8], [0xa9fe0000, 16], [0xac100000, 12],
+      [0xc0000000, 24], [0xc0000200, 24], [0xc0586300, 24],
+      [0xc0a80000, 16], [0xc6120000, 15], [0xc6336400, 24],
+      [0xcb007100, 24], [0xe0000000, 4], [0xf0000000, 4],
+    ];
+    return blocked.some(([network, prefix]) => inIpv4Cidr(value, network, prefix));
   }
   if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-    if (normalized.startsWith('fe80:')) return true;
+    const normalized = ip.toLowerCase().split('%')[0];
+    if (normalized === '::' || normalized === '::1') return true;
     if (normalized.startsWith('::ffff:')) {
-      return isPrivateIp(normalized.slice(7));
+      const mapped = normalized.slice(7);
+      if (net.isIPv4(mapped)) return isPrivateIp(mapped);
+      const parts = mapped.split(':');
+      if (parts.length === 2) {
+        const value = Number.parseInt(parts[0], 16) * 0x10000 + Number.parseInt(parts[1], 16);
+        return isPrivateIp([24, 16, 8, 0].map(shift => (value >>> shift) & 255).join('.'));
+      }
+      return true;
     }
-    return false;
+    const first = Number.parseInt(normalized.split(':')[0] || '0', 16);
+    const inGlobalUnicast = first >= 0x2000 && first <= 0x3fff;
+    return !inGlobalUnicast || (first & 0xfe00) === 0xfc00 ||
+      (first & 0xffc0) === 0xfe80 || first === 0xff00 || normalized.startsWith('2001:db8:');
   }
   return true;
+}
+type PublicAddress = { address: string; family: 4 | 6 };
+async function resolvePublicAddress(hostname: string): Promise<PublicAddress> {
+  const host = hostname.replace(/^\\[|\\]$/g, '').toLowerCase();
+  const family = net.isIP(host);
+  if (family) {
+    if (isPrivateIp(host)) throw new Error('Private or reserved IP addresses are blocked by the proxy.');
+    return { address: host, family: family as 4 | 6 };
+  }
+  const records = await dns.lookup(host, { all: true, verbatim: true });
+  if (records.length === 0 || records.some(record => isPrivateIp(record.address))) {
+    throw new Error('Host resolves to a private or reserved network address.');
+  }
+  return { address: records[0].address, family: records[0].family as 4 | 6 };
+}
+async function fetchPinned(target: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
+  const pinned = await resolvePublicAddress(target.hostname);
+  const hostname = target.hostname.replace(/^\\[|\\]$/g, '');
+  const transport = target.protocol === 'https:' ? https : http;
+  return new Promise<Response>((resolve, reject) => {
+    const lookup = ((
+      _hostname: string, options: unknown, callback: (...args: unknown[]) => void
+    ) => {
+      if (typeof options === 'object' && options !== null && 'all' in options && Boolean((options as {all?: boolean}).all)) {
+        callback(null, [{ address: pinned.address, family: pinned.family }]);
+      } else callback(null, pinned.address, pinned.family);
+    }) as NonNullable<RequestOptions['lookup']>;
+    const request = transport.request({
+      protocol: target.protocol, hostname, port: target.port || undefined,
+      path: `${target.pathname}${target.search}`, method: 'GET', headers, lookup,
+      servername: net.isIP(hostname) ? undefined : hostname,
+    }, incoming => {
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(incoming.headers)) {
+        if (typeof value === 'string') responseHeaders.set(key, value);
+        else if (Array.isArray(value)) for (const entry of value) responseHeaders.append(key, entry);
+      }
+      const status = incoming.statusCode ?? 502;
+      const body = status === 204 || status === 205 || status === 304
+        ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+      resolve(new Response(body, { status, statusText: incoming.statusMessage, headers: responseHeaders }));
+    });
+    const abortRequest = () => request.destroy(new DOMException('The operation was aborted.', 'AbortError'));
+    if (signal.aborted) { abortRequest(); return; }
+    signal.addEventListener('abort', abortRequest, { once: true });
+    request.once('error', error => {
+      signal.removeEventListener('abort', abortRequest);
+      reject(error);
+    });
+    request.end();
+  });
 }
 
 async function validateExternalUrl(raw: string): Promise<URL> {
@@ -63,24 +132,14 @@ async function validateExternalUrl(raw: string): Promise<URL> {
   ) {
     throw new Error('Local network addresses are blocked by the web preview proxy.');
   }
-  if (net.isIP(host)) {
-    if (isPrivateIp(host)) {
-      throw new Error('Private IP addresses are blocked by the web preview proxy.');
-    }
-  } else {
-    try {
-      const addresses = await dns.lookup(host, { all: true });
-      for (const entry of addresses) {
-        if (isPrivateIp(entry.address)) {
-          throw new Error('Host resolves to a private network address.');
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('private')) {
-        throw err;
-      }
-      throw new Error(`Could not resolve host "${host}".`);
-    }
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs containing embedded credentials are not accepted.');
+  }
+  try {
+    await resolvePublicAddress(host);
+  } catch (err) {
+    if (err instanceof Error && /private|reserved/.test(err.message)) throw err;
+    throw new Error(`Could not resolve a public address for host "${host}".`);
   }
   return parsed;
 }
@@ -94,12 +153,7 @@ async function fetchWithValidatedRedirects(
 ): Promise<Response> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    const response = await fetch(currentUrl.toString(), {
-      method: 'GET',
-      headers,
-      signal,
-      redirect: 'manual',
-    });
+    const response = await fetchPinned(currentUrl, headers, signal);
     const isRedirect =
       response.status === 301 ||
       response.status === 302 ||
@@ -114,6 +168,7 @@ async function fetchWithValidatedRedirects(
       return response;
     }
     const nextRaw = new URL(location, currentUrl).toString();
+    await response.body?.cancel();
     currentUrl = await validateExternalUrl(nextRaw);
   }
   throw new Error('Too many redirects while fetching external resource.');
