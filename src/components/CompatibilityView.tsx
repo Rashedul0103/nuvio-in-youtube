@@ -27,7 +27,7 @@ const MATRIX_ROWS = [
   },
   {
     officialPatch: 'SponsorBlock & Return YouTube Dislike',
-    logoSlot: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
+    logoSlot: { level: 'caution', note: 'No dedicated SponsorBlock/Return YouTube Dislike bypass hook is generated; test these integrations before relying on compatibility.' },
     topBar: { level: 'caution', note: 'No top-menu hook is generated.' },
     youMenu: { level: 'caution', note: 'No You-menu row hook is generated.' },
   },
