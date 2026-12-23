@@ -467,10 +467,9 @@ export function YouTubePlayerOverlay({
           }}
           onEnded={() => {
             onProgress(0, duration);
+            onEnded();
             if (hasNextEpisode && autoplayNext && !nextCancelled) {
               setNextCountdown(8);
-            } else {
-              onEnded();
             }
           }}
           onError={() => {
