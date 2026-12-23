@@ -1070,20 +1070,6 @@ export function MobilePreview({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {patchConfig.placement === 'top-bar' && (
-                <button
-                  onClick={() => {
-                    setHostView('stremio');
-                    setStremioTab('home');
-                    setSelectedPreview(null);
-                  }}
-                  aria-label="Open Nuvio / Stremio"
-                  className="h-8 px-2.5 rounded-full bg-[var(--yt-surface)] hover:bg-[var(--yt-accent)] hover:text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Puzzle className="h-3.5 w-3.5" />
-                  <span>Nuvio</span>
-                </button>
-              )}
               <button
                 onClick={openSearchTab}
                 aria-label="Search"
@@ -1168,16 +1154,10 @@ export function MobilePreview({
             <div className="p-4 space-y-4">
               <div className="rounded-xl bg-[var(--yt-surface)] p-4 space-y-2.5">
                 <p className="text-sm font-semibold">
-                  {patchConfig.placement === 'logo-slot'
-                    ? 'Tap the top-left YouTube logo'
-                    : 'Tap the Nuvio button inside YouTube'}
+                  'Tap the top-left YouTube logo'
                 </p>
                 <p className="text-xs text-[var(--yt-muted)] leading-relaxed">
-                  {patchConfig.placement === 'logo-slot'
-                    ? 'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
-                    : patchConfig.placement === 'top-bar'
-                    ? 'The Nuvio button sits right beside Search in YouTube’s top bar so official Morphe bottom-bar patches keep working unchanged.'
-                    : 'The Nuvio row sits inside YouTube’s “You” tab so neither bar is modified.'}
+                  'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
                 </p>
                 <button
                   onClick={() => {
