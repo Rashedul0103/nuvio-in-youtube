@@ -1,24 +1,25 @@
 # TubeStream — Stremio inside YouTube (Morphe Patch)
 
-Custom Morphe patch source built for `MorpheApp/morphe-patches-template` (Gradle Plugin Portal + Maven Central `io.github.morpheapp`).
+Custom Morphe patch source built for `MorpheApp/morphe-patches-template` (**~4.9 MB** estimated extension size delta).
 
 ## Configuration
-- **Entry Placement:** Top Action Bar Icon (Lowest conflict with official Morphe patches)
+- **Entry Placement:** Top-Left Logo Tap (Recommended — zero visual change; keeps YouTube, Premium, or any custom Morphe logo intact)
+- **Player Mode:** Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)
+- **Overlay Buttons:** Reuses YouTube CC, Settings gear, Back, Next, Fullscreen & ripples
+- **JSON Parser:** Android built-in org.json (0 KB)
 - **Target YouTube Version:** `20.14.43`
 - **Manifest Encryption:** `Enabled (Android Keystore AES-256-GCM)`
 - **Cleartext HTTP:** `Disabled (HTTPS only)`
-- **Network Timeout:** `12s`
+
+## Update-Safe Tips
+1. Always patch with the **same signing keystore** in Morphe Manager so your addons, collections, and watch progress persist across updates.
+2. Periodically tap **Settings → Export backup (JSON)** to save an extra copy via Android's file picker.
+3. All patch hooks use `methodOrNull` and `Throwable` guards so YouTube or Morphe updates never crash the app.
 
 ## Build & Add to Morphe Manager
-1. Push this repository to GitHub at `https://github.com/your-username/tubestream-morphe-patches`.
-2. Open the **Actions** tab and wait for **Build and Publish Morphe Patch Bundle** to publish a `.mpp` release (plus `patches-bundle.json` and `SHA256SUMS.txt`).
+1. Push this repository to GitHub at `https://github.com/Rashedul0103/nuvio-in-youtube`.
+2. Open the **Actions** tab and wait for **Build and Publish Morphe Patch Bundle** to publish a `.mpp` release.
 3. On your Vivo Android 12 phone, open **Morphe Manager → Settings → Patch Sources → Add Source** and enter:
-   `your-username/tubestream-morphe-patches`
+   `Rashedul0103/nuvio-in-youtube`
 4. Keep official `MorpheApp/morphe-patches` enabled alongside it.
 5. Select YouTube `20.14.43` (full APK, not split APKM/XAPK), keep your official patches checked, enable **Stremio inside YouTube**, and tap **Patch**.
-
-## Vivo Android 12 (Funtouch OS, Non-Rooted) Checklist
-- Keep **GmsCore (MicroG)** excluded from Funtouch OS background power restrictions.
-- Set patched YouTube battery usage to **Unrestricted**.
-- Verify **Install unknown apps** is enabled for Morphe Manager.
-- Never share screenshots with unmasked addon URLs — the UI redacts private key segments automatically.

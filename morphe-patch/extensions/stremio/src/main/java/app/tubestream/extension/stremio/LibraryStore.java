@@ -2,18 +2,21 @@ package app.tubestream.extension.stremio;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
-import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+/**
+ * Zero-dependency on-device library, collections & Continue Watching store using Android built-in org.json.
+ */
 public final class LibraryStore {
     private static final String PREF_NAME = "tubestream_library_v2";
     private static final String KEY_SAVED = "saved_items_json";
@@ -34,6 +37,7 @@ public final class LibraryStore {
     public static final class CollectionItem {
         public String id;
         public String name;
+        public boolean showOnHome;
         public List<SavedItem> items = new ArrayList<>();
         public long createdAt;
     }
@@ -51,10 +55,6 @@ public final class LibraryStore {
     }
 
     private final SharedPreferences prefs;
-    private final Gson gson = new Gson();
-    private final Type savedMapType = new TypeToken<Map<String, SavedItem>>() {}.getType();
-    private final Type progressMapType = new TypeToken<Map<String, ProgressItem>>() {}.getType();
-    private final Type collectionsListType = new TypeToken<List<CollectionItem>>() {}.getType();
 
     public LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -68,13 +68,12 @@ public final class LibraryStore {
     public synchronized void toggleSaved(SavedItem item) {
         if (item == null || item.id == null) return;
         Map<String, SavedItem> map = getSavedMap();
-        if (map.containsKey(item.id)) {
-            map.remove(item.id);
-        } else {
+        if (map.containsKey(item.id)) map.remove(item.id);
+        else {
             item.savedAt = System.currentTimeMillis();
             map.put(item.id, item);
         }
-        prefs.edit().putString(KEY_SAVED, gson.toJson(map)).apply();
+        saveSavedMap(map);
     }
 
     public synchronized List<SavedItem> getSavedItems() {
@@ -99,16 +98,32 @@ public final class LibraryStore {
         prefs.edit().putStringSet(KEY_WATCHED, set).apply();
     }
 
+    public synchronized void setManyWatched(List<String> videoIds, boolean watched) {
+        if (videoIds == null || videoIds.isEmpty()) return;
+        Set<String> set = new HashSet<>(prefs.getStringSet(KEY_WATCHED, new HashSet<>()));
+        for (String id : videoIds) {
+            if (id == null || id.isEmpty()) continue;
+            if (watched) set.add(id);
+            else set.remove(id);
+        }
+        prefs.edit().putStringSet(KEY_WATCHED, set).apply();
+    }
+
+    public synchronized void removeProgress(String videoId) {
+        if (videoId == null) return;
+        Map<String, ProgressItem> map = getProgressMap();
+        if (map.remove(videoId) != null) saveProgressMap(map);
+    }
+
     public synchronized void saveProgress(ProgressItem item) {
         if (item == null || item.videoId == null) return;
         Map<String, ProgressItem> map = getProgressMap();
-        if (item.positionMs <= 3000L) {
-            map.remove(item.videoId);
-        } else {
+        if (item.positionMs <= 3000L) map.remove(item.videoId);
+        else {
             item.updatedAt = System.currentTimeMillis();
             map.put(item.videoId, item);
         }
-        prefs.edit().putString(KEY_PROGRESS, gson.toJson(map)).apply();
+        saveProgressMap(map);
     }
 
     public synchronized long getPositionMs(String videoId) {
@@ -123,23 +138,126 @@ public final class LibraryStore {
     }
 
     private Map<String, SavedItem> getSavedMap() {
+        Map<String, SavedItem> out = new HashMap<>();
         try {
-            Map<String, SavedItem> map = gson.fromJson(prefs.getString(KEY_SAVED, "{}"), savedMapType);
-            return map != null ? new HashMap<>(map) : new HashMap<>();
-        } catch (Throwable t) {
-            return new HashMap<>();
-        }
+            JSONObject root = new JSONObject(prefs.getString(KEY_SAVED, "{}"));
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                JSONObject o = root.optJSONObject(k);
+                if (o == null) continue;
+                SavedItem s = new SavedItem();
+                s.id = o.optString("id", k);
+                s.type = o.optString("type", "movie");
+                s.name = o.optString("name", "");
+                s.poster = o.optString("poster", "");
+                s.year = o.optString("year", "");
+                s.rating = o.optString("rating", "");
+                s.savedAt = o.optLong("savedAt", 0L);
+                out.put(k, s);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private void saveSavedMap(Map<String, SavedItem> map) {
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, SavedItem> e : map.entrySet()) {
+                SavedItem s = e.getValue();
+                JSONObject o = new JSONObject();
+                o.put("id", s.id);
+                o.put("type", s.type);
+                o.put("name", s.name);
+                o.put("poster", s.poster);
+                o.put("year", s.year);
+                o.put("rating", s.rating);
+                o.put("savedAt", s.savedAt);
+                root.put(e.getKey(), o);
+            }
+            prefs.edit().putString(KEY_SAVED, root.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private Map<String, ProgressItem> getProgressMap() {
+        Map<String, ProgressItem> out = new HashMap<>();
+        try {
+            JSONObject root = new JSONObject(prefs.getString(KEY_PROGRESS, "{}"));
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                JSONObject o = root.optJSONObject(k);
+                if (o == null) continue;
+                ProgressItem p = new ProgressItem();
+                p.metaId = o.optString("metaId", k);
+                p.videoId = o.optString("videoId", k);
+                p.type = o.optString("type", "movie");
+                p.name = o.optString("name", "");
+                p.poster = o.optString("poster", "");
+                p.episodeLabel = o.optString("episodeLabel", "");
+                p.positionMs = o.optLong("positionMs", 0L);
+                p.durationMs = o.optLong("durationMs", 0L);
+                p.updatedAt = o.optLong("updatedAt", 0L);
+                out.put(k, p);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private void saveProgressMap(Map<String, ProgressItem> map) {
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, ProgressItem> e : map.entrySet()) {
+                ProgressItem p = e.getValue();
+                JSONObject o = new JSONObject();
+                o.put("metaId", p.metaId);
+                o.put("videoId", p.videoId);
+                o.put("type", p.type);
+                o.put("name", p.name);
+                o.put("poster", p.poster);
+                o.put("episodeLabel", p.episodeLabel);
+                o.put("positionMs", p.positionMs);
+                o.put("durationMs", p.durationMs);
+                o.put("updatedAt", p.updatedAt);
+                root.put(e.getKey(), o);
+            }
+            prefs.edit().putString(KEY_PROGRESS, root.toString()).apply();
+        } catch (Throwable ignored) {}
     }
 
     public synchronized List<CollectionItem> getCollections() {
+        List<CollectionItem> out = new ArrayList<>();
         try {
-            List<CollectionItem> list = gson.fromJson(prefs.getString(KEY_COLLECTIONS, "[]"), collectionsListType);
-            if (list == null) return new ArrayList<>();
-            list.sort(Comparator.comparingLong((CollectionItem c) -> c.createdAt).reversed());
-            return list;
-        } catch (Throwable t) {
-            return new ArrayList<>();
-        }
+            JSONArray arr = new JSONArray(prefs.getString(KEY_COLLECTIONS, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                CollectionItem col = new CollectionItem();
+                col.id = o.optString("id", "");
+                col.name = o.optString("name", "");
+                col.createdAt = o.optLong("createdAt", 0L);
+                JSONArray items = o.optJSONArray("items");
+                if (items != null) {
+                    for (int j = 0; j < items.length(); j++) {
+                        JSONObject io = items.optJSONObject(j);
+                        if (io == null) continue;
+                        SavedItem s = new SavedItem();
+                        s.id = io.optString("id", "");
+                        s.type = io.optString("type", "movie");
+                        s.name = io.optString("name", "");
+                        s.poster = io.optString("poster", "");
+                        s.year = io.optString("year", "");
+                        s.rating = io.optString("rating", "");
+                        s.savedAt = io.optLong("savedAt", 0L);
+                        col.items.add(s);
+                    }
+                }
+                col.showOnHome = o.optBoolean("showOnHome", false);
+                out.add(col);
+            }
+        } catch (Throwable ignored) {}
+        out.sort(Comparator.comparingLong((CollectionItem c) -> c.createdAt).reversed());
+        return out;
     }
 
     public synchronized CollectionItem createCollection(String name) {
@@ -148,17 +266,36 @@ public final class LibraryStore {
         CollectionItem col = new CollectionItem();
         col.id = "col-" + System.currentTimeMillis();
         col.name = name.trim();
+        col.showOnHome = false;
         col.createdAt = System.currentTimeMillis();
         list.add(0, col);
-        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
+        saveCollections(list);
         return col;
+    }
+
+    public synchronized void renameCollection(String colId, String newName) {
+        if (colId == null || newName == null || newName.trim().isEmpty()) return;
+        List<CollectionItem> list = getCollections();
+        for (CollectionItem c : list) {
+            if (colId.equals(c.id)) { c.name = newName.trim(); break; }
+        }
+        saveCollections(list);
+    }
+
+    public synchronized void toggleCollectionHome(String colId) {
+        if (colId == null) return;
+        List<CollectionItem> list = getCollections();
+        for (CollectionItem c : list) {
+            if (colId.equals(c.id)) { c.showOnHome = !c.showOnHome; break; }
+        }
+        saveCollections(list);
     }
 
     public synchronized void deleteCollection(String colId) {
         if (colId == null) return;
         List<CollectionItem> list = getCollections();
         list.removeIf(c -> colId.equals(c.id));
-        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
+        saveCollections(list);
     }
 
     public synchronized void toggleInCollection(String colId, SavedItem item) {
@@ -173,15 +310,194 @@ public final class LibraryStore {
             }
             break;
         }
-        prefs.edit().putString(KEY_COLLECTIONS, gson.toJson(list)).apply();
+        saveCollections(list);
     }
 
-    private Map<String, ProgressItem> getProgressMap() {
+    public synchronized void clearContinueWatching() {
+        prefs.edit().remove(KEY_PROGRESS).apply();
+    }
+
+    public synchronized void clearWatched() {
+        prefs.edit().remove(KEY_WATCHED).apply();
+    }
+
+    public synchronized List<String> getRecentSearches() {
+        List<String> out = new ArrayList<>();
         try {
-            Map<String, ProgressItem> map = gson.fromJson(prefs.getString(KEY_PROGRESS, "{}"), progressMapType);
-            return map != null ? new HashMap<>(map) : new HashMap<>();
+            JSONArray arr = new JSONArray(prefs.getString("recent_searches_json", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String q = arr.optString(i, "").trim();
+                if (!q.isEmpty()) out.add(q);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public synchronized void addRecentSearch(String query) {
+        if (query == null) return;
+        String q = query.trim();
+        if (q.isEmpty()) return;
+        List<String> list = getRecentSearches();
+        list.removeIf(item -> item.equalsIgnoreCase(q));
+        list.add(0, q);
+        if (list.size() > 8) list = list.subList(0, 8);
+        JSONArray arr = new JSONArray();
+        for (String item : list) arr.put(item);
+        prefs.edit().putString("recent_searches_json", arr.toString()).apply();
+    }
+
+    public synchronized void clearRecentSearches() {
+        prefs.edit().remove("recent_searches_json").apply();
+    }
+
+    // ---- Layout & playback preferences (synced with web preview Settings) ----
+    public synchronized int getShelfRows() { return Math.max(1, Math.min(4, prefs.getInt("pref_shelf_rows", 1))); }
+    public synchronized void setShelfRows(int n) { prefs.edit().putInt("pref_shelf_rows", Math.max(1, Math.min(4, n))).apply(); }
+    public synchronized boolean getAutoRotateHero() { return prefs.getBoolean("pref_auto_rotate_hero", true); }
+    public synchronized void setAutoRotateHero(boolean v) { prefs.edit().putBoolean("pref_auto_rotate_hero", v).apply(); }
+    public synchronized boolean getHideWatched() { return prefs.getBoolean("pref_hide_watched", false); }
+    public synchronized void setHideWatched(boolean v) { prefs.edit().putBoolean("pref_hide_watched", v).apply(); }
+    public synchronized boolean getCompactPosters() { return prefs.getBoolean("pref_compact_posters", false); }
+    public synchronized void setCompactPosters(boolean v) { prefs.edit().putBoolean("pref_compact_posters", v).apply(); }
+    public synchronized String getStreamSort() { return prefs.getString("pref_stream_sort", "quality"); }
+    public synchronized void setStreamSort(String v) { prefs.edit().putString("pref_stream_sort", v != null ? v : "quality").apply(); }
+    public synchronized String getLibrarySort() { return prefs.getString("pref_library_sort", "recent"); }
+    public synchronized void setLibrarySort(String v) { prefs.edit().putString("pref_library_sort", v != null ? v : "recent").apply(); }
+    public synchronized int getDoubleTapSeekSec() {
+        int val = prefs.getInt("pref_double_tap_seek", 10);
+        return (val == 5 || val == 10 || val == 15 || val == 30) ? val : 10;
+    }
+    public synchronized void setDoubleTapSeekSec(int sec) {
+        int safe = (sec == 5 || sec == 10 || sec == 15 || sec == 30) ? sec : 10;
+        prefs.edit().putInt("pref_double_tap_seek", safe).apply();
+    }
+    public synchronized boolean getAutoplayNext() { return prefs.getBoolean("pref_autoplay_next", true); }
+    public synchronized void setAutoplayNext(boolean v) { prefs.edit().putBoolean("pref_autoplay_next", v).apply(); }
+    public synchronized boolean getRememberProgress() { return prefs.getBoolean("pref_remember_progress", true); }
+    public synchronized void setRememberProgress(boolean v) { prefs.edit().putBoolean("pref_remember_progress", v).apply(); }
+    public synchronized boolean getAutoExternalOnError() { return prefs.getBoolean("pref_auto_external_error", false); }
+    public synchronized void setAutoExternalOnError(boolean v) { prefs.edit().putBoolean("pref_auto_external_error", v).apply(); }
+
+    public synchronized void resetSettings() {
+        prefs.edit()
+            .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
+            .remove("pref_hide_watched").remove("pref_compact_posters")
+            .remove("pref_stream_sort").remove("pref_library_sort")
+            .remove("pref_double_tap_seek").remove("pref_autoplay_next")
+            .remove("pref_remember_progress").remove("pref_auto_external_error")
+            .apply();
+    }
+
+    public synchronized String exportBackupJson(List<String> addonManifestUrls) {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("version", 3);
+            root.put("exportedAt", System.currentTimeMillis());
+            JSONArray addonsArr = new JSONArray();
+            if (addonManifestUrls != null) {
+                for (String u : addonManifestUrls) {
+                    if (u != null && (u.startsWith("https://") || u.startsWith("http://"))) addonsArr.put(u);
+                }
+            }
+            root.put("addons", addonsArr);
+            root.put("saved", new JSONObject(prefs.getString(KEY_SAVED, "{}")));
+            root.put("collections", new JSONArray(prefs.getString(KEY_COLLECTIONS, "[]")));
+            root.put("progress", new JSONObject(prefs.getString(KEY_PROGRESS, "{}")));
+            JSONArray watchedArr = new JSONArray();
+            for (String w : prefs.getStringSet(KEY_WATCHED, new HashSet<>())) watchedArr.put(w);
+            root.put("watched", watchedArr);
+
+            JSONObject settings = new JSONObject();
+            settings.put("shelfRows", getShelfRows());
+            settings.put("autoRotateHero", getAutoRotateHero());
+            settings.put("hideWatched", getHideWatched());
+            settings.put("compactPosters", getCompactPosters());
+            settings.put("streamSort", getStreamSort());
+            settings.put("librarySort", getLibrarySort());
+            settings.put("doubleTapSeekSec", getDoubleTapSeekSec());
+            settings.put("autoplayNext", getAutoplayNext());
+            settings.put("rememberProgress", getRememberProgress());
+            settings.put("autoExternalOnError", getAutoExternalOnError());
+            root.put("settings", settings);
+            return root.toString(2);
         } catch (Throwable t) {
-            return new HashMap<>();
+            return "{}";
         }
+    }
+
+    public synchronized boolean importBackupJson(String rawJson, AddonStore addonStore) {
+        if (rawJson == null || rawJson.length() > 4 * 1024 * 1024) return false;
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            SharedPreferences.Editor ed = prefs.edit();
+            if (root.has("saved")) ed.putString(KEY_SAVED, root.getJSONObject("saved").toString());
+            if (root.has("collections")) ed.putString(KEY_COLLECTIONS, root.getJSONArray("collections").toString());
+            if (root.has("progress")) ed.putString(KEY_PROGRESS, root.getJSONObject("progress").toString());
+            if (root.has("watched")) {
+                JSONArray wArr = root.getJSONArray("watched");
+                Set<String> wSet = new HashSet<>();
+                for (int i = 0; i < wArr.length(); i++) {
+                    String id = wArr.optString(i, "");
+                    if (!id.isEmpty()) wSet.add(id);
+                }
+                ed.putStringSet(KEY_WATCHED, wSet);
+            }
+            ed.apply();
+
+            JSONObject settings = root.optJSONObject("settings");
+            if (settings != null) {
+                setShelfRows(settings.optInt("shelfRows", 1));
+                setAutoRotateHero(settings.optBoolean("autoRotateHero", true));
+                setHideWatched(settings.optBoolean("hideWatched", false));
+                setCompactPosters(settings.optBoolean("compactPosters", false));
+                setStreamSort(settings.optString("streamSort", "quality"));
+                setLibrarySort(settings.optString("librarySort", "recent"));
+                setDoubleTapSeekSec(settings.optInt("doubleTapSeekSec", 10));
+                setAutoplayNext(settings.optBoolean("autoplayNext", true));
+                setRememberProgress(settings.optBoolean("rememberProgress", true));
+                setAutoExternalOnError(settings.optBoolean("autoExternalOnError", false));
+            }
+
+            if (addonStore != null && root.has("addons")) {
+                JSONArray arr = root.getJSONArray("addons");
+                for (int i = 0; i < arr.length(); i++) {
+                    String url = arr.optString(i, "").trim();
+                    if (url.startsWith("https://") || url.startsWith("http://") || url.startsWith("stremio://")) {
+                        addonStore.addManifestUrl(url);
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void saveCollections(List<CollectionItem> list) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (CollectionItem c : list) {
+                JSONObject o = new JSONObject();
+                o.put("id", c.id);
+                o.put("name", c.name);
+                o.put("showOnHome", c.showOnHome);
+                o.put("createdAt", c.createdAt);
+                JSONArray items = new JSONArray();
+                for (SavedItem s : c.items) {
+                    JSONObject io = new JSONObject();
+                    io.put("id", s.id);
+                    io.put("type", s.type);
+                    io.put("name", s.name);
+                    io.put("poster", s.poster);
+                    io.put("year", s.year);
+                    io.put("rating", s.rating);
+                    io.put("savedAt", s.savedAt);
+                    items.put(io);
+                }
+                o.put("items", items);
+                arr.put(o);
+            }
+            prefs.edit().putString(KEY_COLLECTIONS, arr.toString()).apply();
+        } catch (Throwable ignored) {}
     }
 }

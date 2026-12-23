@@ -1,4 +1,4 @@
-rootProject.name = "tubestream-morphe-patches"
+rootProject.name = "nuvio-in-youtube"
 
 pluginManagement {
     repositories {

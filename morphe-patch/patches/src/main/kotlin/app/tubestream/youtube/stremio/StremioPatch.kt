@@ -1,6 +1,7 @@
 package app.tubestream.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
@@ -9,7 +10,7 @@ import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.Document
 
 internal val stremioResourcePatch = resourcePatch(
-    description = "Registers isolated Stremio activities and YouTube-matched theme resources without overwriting official IDs."
+    description = "Registers Stremio activities while reusing YouTube's existing drawables and theme tokens."
 ) {
     execute {
         document("AndroidManifest.xml").use { document ->
@@ -72,7 +73,7 @@ internal val stremioResourcePatch = resourcePatch(
 @Suppress("unused")
 val stremioIntegrationPatch = bytecodePatch(
     name = "Stremio inside YouTube",
-    description = "Adds an isolated Stremio addon section (catalogs, search, library, HTTP/debrid streams, and YouTube-styled Media3 ExoPlayer v1) alongside official Morphe patches.",
+    description = "Update-safe (~4.9 MB) Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
     default = true
 ) {
     compatibleWith(
@@ -91,15 +92,37 @@ val stremioIntegrationPatch = bytecodePatch(
     extendWith("extensions/stremio.mpe")
 
     execute {
-        // Strategy: TOP-BAR (Lowest clash with official Morphe NavigationBar patches)
-        // Appends a single menu item beside Search in YouTube's top toolbar without touching bottom tab indices.
-        TopBarMenuFingerprint.method.addInstruction(
+        // Strategy: LOGO-SLOT (Recommended — brand-agnostic top-left toolbar slot hook; survives Morphe Custom Branding)
+        TopBarLogoFingerprint.methodOrNull?.addInstruction(
             0,
-            "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->attachTopBarEntry(Ljava/lang/Object;)V"
+            "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->attachLogoEntry(Landroid/view/ViewGroup;)V"
+        )
+
+        // Optional host overlay hooks use methodOrNull so a YouTube update never breaks patching
+        PlayerCaptionButtonFingerprint.methodOrNull?.addInstructions(
+            0,
+            """
+                invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostCaptionButtonClicked(Landroid/view/View;)Z
+                move-result v0
+                if-eqz v0, :continue_yt_cc
+                return-void
+                :continue_yt_cc
+            """
+        )
+
+        PlayerSettingsMenuFingerprint.methodOrNull?.addInstructions(
+            0,
+            """
+                invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostSettingsButtonClicked(Landroid/view/View;)Z
+                move-result v0
+                if-eqz v0, :continue_yt_settings
+                return-void
+                :continue_yt_settings
+            """
         )
 
         if (true) {
-            YouTubeThemeCheckFingerprint.method.addInstruction(
+            YouTubeThemeCheckFingerprint.methodOrNull?.addInstruction(
                 0,
                 "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->syncHostTheme(Landroid/content/Context;)V"
             )

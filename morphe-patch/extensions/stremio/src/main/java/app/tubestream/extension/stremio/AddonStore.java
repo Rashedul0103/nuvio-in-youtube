@@ -5,36 +5,35 @@ import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
+
+import org.json.JSONArray;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
-import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
- * Persists Stremio addon manifest URLs privately inside YouTube's MODE_PRIVATE storage.
- * Uses Android Keystore AES-256-GCM so debrid/API keys inside manifest URLs are never
- * written in plaintext preferences, Logcat, or crash reports.
+ * Lightweight addon URL store using Android's built-in org.json (0 KB extra dependency)
+ * and hardware-backed Android Keystore AES-256-GCM encryption.
  */
 public final class AddonStore {
     private static final String PREF_NAME = "tubestream_addons_private";
     private static final String KEY_PAYLOAD = "manifest_urls_v1";
+    private static final String KEY_DISABLED = "disabled_urls_v1";
     private static final String KEYSTORE_ALIAS = "tubestream_stremio_master_key";
     private static final boolean ENCRYPT_ENABLED = true;
     private static volatile AddonStore instance;
 
     private final SharedPreferences prefs;
-    private final Gson gson = new Gson();
-    private final Type listType = new TypeToken<List<String>>() {}.getType();
 
     private AddonStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -44,9 +43,7 @@ public final class AddonStore {
     public static AddonStore getInstance(Context context) {
         if (instance == null) {
             synchronized (AddonStore.class) {
-                if (instance == null) {
-                    instance = new AddonStore(context);
-                }
+                if (instance == null) instance = new AddonStore(context);
             }
         }
         return instance;
@@ -61,8 +58,13 @@ public final class AddonStore {
         if (raw == null || raw.isEmpty()) return new ArrayList<>();
         try {
             String json = ENCRYPT_ENABLED ? decrypt(raw) : raw;
-            List<String> list = gson.fromJson(json, listType);
-            return list != null ? new ArrayList<>(list) : new ArrayList<>();
+            JSONArray arr = new JSONArray(json);
+            List<String> list = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                String url = arr.optString(i, "");
+                if (!url.isEmpty()) list.add(url);
+            }
+            return list;
         } catch (Throwable t) {
             return Collections.emptyList();
         }
@@ -76,11 +78,35 @@ public final class AddonStore {
             list.add(normalized);
             save(list);
         }
+        setEnabled(normalized, true);
     }
 
     public synchronized void removeManifestUrl(String manifestUrl) {
         List<String> list = getManifestUrls();
         list.remove(manifestUrl);
+        save(list);
+        setEnabled(manifestUrl, true);
+    }
+
+    public synchronized boolean isEnabled(String manifestUrl) {
+        if (manifestUrl == null) return false;
+        Set<String> disabled = prefs.getStringSet(KEY_DISABLED, Collections.emptySet());
+        return !disabled.contains(manifestUrl);
+    }
+
+    public synchronized void setEnabled(String manifestUrl, boolean enabled) {
+        if (manifestUrl == null) return;
+        Set<String> disabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED, Collections.emptySet()));
+        if (enabled) disabled.remove(manifestUrl);
+        else disabled.add(manifestUrl);
+        prefs.edit().putStringSet(KEY_DISABLED, disabled).apply();
+    }
+
+    public synchronized void moveManifestUrl(int fromIndex, int toIndex) {
+        List<String> list = getManifestUrls();
+        if (fromIndex < 0 || fromIndex >= list.size() || toIndex < 0 || toIndex >= list.size() || fromIndex == toIndex) return;
+        String moved = list.remove(fromIndex);
+        list.add(toIndex, moved);
         save(list);
     }
 
@@ -89,16 +115,20 @@ public final class AddonStore {
         String trimmed = raw.trim().replaceFirst("^stremio://", "https://");
         if (trimmed.isEmpty()) return "";
         if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return "";
-        if (!trimmed.contains("/manifest.json")) {
-            trimmed = trimmed.replaceAll("/+$", "") + "/manifest.json";
+        int qIdx = trimmed.indexOf('?');
+        String pathPart = qIdx >= 0 ? trimmed.substring(0, qIdx) : trimmed;
+        String queryPart = qIdx >= 0 ? trimmed.substring(qIdx) : "";
+        if (!pathPart.endsWith("/manifest.json")) {
+            pathPart = pathPart.replaceAll("/+$", "") + "/manifest.json";
         }
-        return trimmed;
+        return pathPart + queryPart;
     }
 
     private void save(List<String> urls) {
         try {
-            String json = gson.toJson(urls);
-            String stored = ENCRYPT_ENABLED ? encrypt(json) : json;
+            JSONArray arr = new JSONArray();
+            for (String u : urls) arr.put(u);
+            String stored = ENCRYPT_ENABLED ? encrypt(arr.toString()) : arr.toString();
             prefs.edit().putString(KEY_PAYLOAD, stored).apply();
         } catch (Throwable ignored) {}
     }
@@ -146,7 +176,6 @@ public final class AddonStore {
         return new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
     }
 
-    /** Redacts private path keys or query tokens before displaying an addon URL in UI. */
     public static String redactForDisplay(String url) {
         if (url == null || url.isEmpty()) return "";
         String masked = url.replaceAll("([A-Za-z0-9_=%:-]{14,})", "••••");

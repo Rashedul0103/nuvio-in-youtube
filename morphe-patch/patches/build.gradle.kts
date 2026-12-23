@@ -7,11 +7,11 @@ group = "app.tubestream"
 patches {
     about {
         name = "TubeStream Stremio Patch"
-        description = "Adds an isolated Stremio addon browser, library, and YouTube-styled HTTP player inside YouTube."
-        source = "https://github.com/your-username/tubestream-morphe-patches.git"
+        description = "Update-safe Stremio addon browser with Nuvio-style UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore (~4.9 MB)."
+        source = "https://github.com/Rashedul0103/nuvio-in-youtube.git"
         author = "TubeStream"
-        contact = "https://github.com/your-username/tubestream-morphe-patches/issues"
-        website = "https://github.com/your-username/tubestream-morphe-patches"
+        contact = "https://github.com/Rashedul0103/nuvio-in-youtube/issues"
+        website = "https://github.com/Rashedul0103/nuvio-in-youtube"
         license = "GPLv3"
     }
 }
@@ -19,7 +19,6 @@ patches {
 dependencies {
     compileOnly(libs.morphe.patcher)
     compileOnly(libs.morphe.patches.library)
-    compileOnly(libs.gson)
     signature(libs.android.api.signature) {
         artifact { type = "signature" }
     }

@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "app.tubestream.extension.stremio"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         minSdk = 26 // Android 8.0+ (covers Vivo Android 12 / API 31)
@@ -18,7 +18,10 @@ android {
 
 dependencies {
     compileOnly(libs.morphe.extensions.library)
-    // Lightweight host-reuse mode:
-    // - Uses Android built-in org.json (no Gson bundled)
-    // - Reuses YouTube's own player, CC/Gear overlay buttons, icons & theme colors (no Media3 AARs bundled)
+    // Built-in Android org.json used (0 KB JSON dependency!)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.datasource)
+    implementation(libs.media3.ui)
+    implementation(libs.media3.common)
 }

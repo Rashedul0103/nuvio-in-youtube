@@ -3,15 +3,25 @@ package app.tubestream.youtube.stremio
 import app.morphe.patcher.fingerprint
 
 /**
- * Fingerprints intentionally avoid classes heavily rewritten by official
- * MorpheApp/morphe-patches (SponsorBlock, Return YouTube Dislike, Shorts/Player overrides).
- *
- * Placement strategy: Top Action Bar Icon (Lowest conflict with official Morphe patches)
+ * Fingerprints reuse YouTube's own UI & overlay controls instead of duplicating assets.
+ * Placement strategy: Top-Left Logo Tap (Recommended — zero visual change; keeps YouTube, Premium, or any custom Morphe logo intact)
  */
-internal val TopBarMenuFingerprint = fingerprint {
+internal val TopBarLogoFingerprint = fingerprint {
     returns("V")
-    parameters("Landroid/view/Menu;")
-    strings("menu_search", "menu_cast")
+    parameters("Landroid/view/ViewGroup;")
+    strings("youtube_logo", "toolbar_logo")
+}
+
+internal val PlayerCaptionButtonFingerprint = fingerprint {
+    returns("V")
+    parameters("Landroid/view/View;")
+    strings("captions_button", "player_overlays_captions")
+}
+
+internal val PlayerSettingsMenuFingerprint = fingerprint {
+    returns("V")
+    parameters("Landroid/view/View;")
+    strings("player_overflow_menu", "menu_settings")
 }
 
 internal val YouTubeThemeCheckFingerprint = fingerprint {
