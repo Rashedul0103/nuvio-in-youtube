@@ -385,6 +385,8 @@ public final class StremioActivity extends Activity {
             }
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || requestId != reloadGeneration) return;
+                searchGeneration++;
+                discoverGeneration++;
                 addons.clear();
                 addons.addAll(loaded);
                 heroItems.clear();
