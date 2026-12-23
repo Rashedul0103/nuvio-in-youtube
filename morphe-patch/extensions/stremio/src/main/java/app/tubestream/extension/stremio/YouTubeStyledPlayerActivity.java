@@ -2,11 +2,13 @@ package app.tubestream.extension.stremio;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -23,11 +25,13 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -41,6 +45,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -117,7 +122,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private SeekBar seekBar;
     private TextView timeCurrent;
     private TextView timeTotal;
-    private View playPauseSlot;
+    private FrameLayout centerControls;
+    private FrameLayout centerPlaySlot;
+    private TextView speedChip;
     private Button unlockBtn;
     private TextView gestureHud;
     private LinearLayout nextBanner;
@@ -137,21 +144,26 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         if (unlockBtn != null && screenLocked) unlockBtn.setVisibility(View.GONE);
     };
 
+    // Progress UI only polls while visible and actively playing; hidden controls do no periodic UI work.
     private final Runnable uiTick = new Runnable() {
         @Override
         public void run() {
             if (isFinishing() || isDestroyed()) return;
+            if (!controlsVisible || player == null || !player.isPlaying()) return;
             updateProgressUi();
             main.postDelayed(this, 500L);
         }
     };
 
+    // Continue Watching is persisted every 15 seconds while playing, plus on pause/destroy.
     private final Runnable progressSaver = new Runnable() {
         @Override
         public void run() {
             if (isFinishing() || isDestroyed()) return;
-            saveCurrentPosition();
-            main.postDelayed(this, 5000L);
+            if (player != null && player.isPlaying() && libraryStore.getRememberProgress()) {
+                saveCurrentPosition();
+                main.postDelayed(this, 15_000L);
+            }
         }
     };
 
@@ -266,6 +278,12 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
         ));
 
+        // A compact floating transport cluster keeps the viewing area cinematic and uncluttered.
+        centerControls = buildCenterControls();
+        root.addView(centerControls, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ));
+
         // Transient HUD for brightness / volume vertical swipes & double-tap seeks
         gestureHud = new TextView(this);
         gestureHud.setTextColor(Color.WHITE);
@@ -345,9 +363,34 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         applyProxyHeaders(proxyHeadersJson);
 
         try {
+            ActivityManager activityManager =
+                (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            boolean lowRamDevice = activityManager != null && activityManager.isLowRamDevice();
+
+            // Keep a useful forward buffer without retaining a large amount of media in memory.
+            DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    lowRamDevice ? 10_000 : 15_000,
+                    lowRamDevice ? 25_000 : 40_000,
+                    1_500,
+                    3_000
+                )
+                .setBackBuffer(0, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+
             player = new ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
                 .build();
+            player.setAudioAttributes(
+                new AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            );
+            player.setHandleAudioBecomingNoisy(true);
             player.setVideoSurfaceView(videoSurface);
 
             long resumeMs = (libraryStore.getRememberProgress() && videoId != null)
@@ -394,8 +437,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayPauseButton();
+                updateProgressUi();
                 if (isPlaying) scheduleControlsAutoHide();
                 else main.removeCallbacks(hideControlsRunnable);
+                syncUiTicker();
+                syncProgressSaver();
             }
 
             @Override
@@ -420,6 +466,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 updatePlayPauseButton();
+                updateProgressUi();
                 if (state == Player.STATE_ENDED && videoId != null) {
                     hideNextBanner();
                     libraryStore.setWatched(videoId, true);
@@ -500,9 +547,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         });
 
         scheduleControlsAutoHide();
-        main.postDelayed(uiTick, 500L);
-        main.postDelayed(progressSaver, 5000L);
-        main.postDelayed(nextCountdownTick, 1000L);
+        syncUiTicker();
+        syncProgressSaver();
+        if (nextVideoId != null && !nextVideoId.isEmpty() && libraryStore.getAutoplayNext()) {
+            main.postDelayed(nextCountdownTick, 1000L);
+        }
     }
 
     private LinearLayout buildBottomBar() {
@@ -518,8 +567,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
         seekBar.setProgressTintList(ColorStateList.valueOf(accent));
+        seekBar.setSecondaryProgressTintList(ColorStateList.valueOf(Color.argb(115, 255, 255, 255)));
         seekBar.setThumbTintList(ColorStateList.valueOf(accent));
-        seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(120, 255, 255, 255)));
+        seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(75, 255, 255, 255)));
+        seekBar.setSplitTrack(false);
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
@@ -555,19 +606,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        playPauseSlot = new FrameLayout(this);
-        row.addView(playPauseSlot);
-        updatePlayPauseButton();
-
-        row.addView(HostUiBridge.createOverlayButton(
-            this, HostUiBridge.ICON_REPLAY_10, "-10s", "Rewind 10s", false,
-            v -> { seekRelative(-10_000L); scheduleControlsAutoHide(); }
-        ));
-        row.addView(HostUiBridge.createOverlayButton(
-            this, HostUiBridge.ICON_FORWARD_10, "+10s", "Forward 10s", false,
-            v -> { seekRelative(10_000L); scheduleControlsAutoHide(); }
-        ));
-
         timeCurrent = new TextView(this);
         timeCurrent.setText("0:00");
         timeCurrent.setTextColor(Color.WHITE);
@@ -587,27 +625,140 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         timeTotal.setTextSize(12f);
         row.addView(timeTotal);
 
+        View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        speedChip = new TextView(this);
+        speedChip.setText("1.0×");
+        speedChip.setTextColor(Color.WHITE);
+        speedChip.setTextSize(11f);
+        speedChip.setGravity(Gravity.CENTER);
+        speedChip.setPadding(dp(12), dp(7), dp(12), dp(7));
+        speedChip.setBackground(pillBg(Color.argb(150, 28, 28, 34), 14));
+        speedChip.setContentDescription("Playback speed");
+        speedChip.setOnClickListener(v -> openSpeedMenu());
+        row.addView(speedChip);
+
         bar.addView(row);
         return bar;
     }
 
-    private void updatePlayPauseButton() {
-        if (!(playPauseSlot instanceof FrameLayout slot)) return;
-        slot.removeAllViews();
-        boolean playing = player != null && player.isPlaying();
-        slot.addView(HostUiBridge.createOverlayButton(
-            this,
-            playing ? HostUiBridge.ICON_PAUSE : HostUiBridge.ICON_PLAY,
-            playing ? "II" : "▶",
-            playing ? "Pause" : "Play",
-            false,
-            v -> {
-                if (player == null) return;
-                if (player.isPlaying()) player.pause();
-                else player.play();
+    private FrameLayout buildCenterControls() {
+        FrameLayout shell = new FrameLayout(this);
+        shell.setBackground(pillBg(Color.argb(150, 12, 12, 16), 28));
+        shell.setPadding(dp(10), dp(7), dp(10), dp(7));
+        shell.setElevation(dp(4));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        shell.addView(row, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ));
+
+        FrameLayout.LayoutParams sideLp = new FrameLayout.LayoutParams(dp(46), dp(46));
+        FrameLayout rewind = createPlayerCircle(
+            HostUiBridge.ICON_REPLAY_10, "-10", 46, Color.argb(105, 255, 255, 255),
+            "Rewind 10 seconds", v -> {
+                seekRelative(-10_000L);
                 scheduleControlsAutoHide();
             }
-        ));
+        );
+        LinearLayout.LayoutParams rewindLp = new LinearLayout.LayoutParams(sideLp.width, sideLp.height);
+        rewindLp.setMargins(dp(5), 0, dp(9), 0);
+        row.addView(rewind, rewindLp);
+
+        centerPlaySlot = new FrameLayout(this);
+        centerPlaySlot.setBackground(pillBg(HostUiBridge.resolveAccentRed(this), 30));
+        centerPlaySlot.setElevation(dp(2));
+        centerPlaySlot.setContentDescription("Play");
+        centerPlaySlot.setOnClickListener(v -> {
+            if (player == null) return;
+            if (player.isPlaying()) player.pause();
+            else player.play();
+            scheduleControlsAutoHide();
+        });
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(dp(60), dp(60));
+        playLp.setMargins(dp(3), 0, dp(3), 0);
+        row.addView(centerPlaySlot, playLp);
+        updatePlayPauseButton();
+
+        FrameLayout forward = createPlayerCircle(
+            HostUiBridge.ICON_FORWARD_10, "+10", 46, Color.argb(105, 255, 255, 255),
+            "Forward 10 seconds", v -> {
+                seekRelative(10_000L);
+                scheduleControlsAutoHide();
+            }
+        );
+        LinearLayout.LayoutParams forwardLp = new LinearLayout.LayoutParams(sideLp.width, sideLp.height);
+        forwardLp.setMargins(dp(9), 0, dp(5), 0);
+        row.addView(forward, forwardLp);
+
+        return shell;
+    }
+
+    private FrameLayout createPlayerCircle(
+        String[] icons, String fallback, int sizeDp, int backgroundColor,
+        String description, View.OnClickListener listener
+    ) {
+        FrameLayout button = new FrameLayout(this);
+        button.setBackground(pillBg(backgroundColor, sizeDp / 2));
+        button.setContentDescription(description);
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setOnClickListener(listener);
+
+        Drawable icon = HostUiBridge.resolveDrawable(this, icons);
+        if (icon != null) {
+            ImageView image = new ImageView(this);
+            image.setImageDrawable(icon);
+            image.setColorFilter(Color.WHITE);
+            image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            image.setPadding(dp(11), dp(11), dp(11), dp(11));
+            button.addView(image, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        } else {
+            TextView text = new TextView(this);
+            text.setText(fallback);
+            text.setTextColor(Color.WHITE);
+            text.setTextSize(12f);
+            text.setGravity(Gravity.CENTER);
+            button.addView(text, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
+        return button;
+    }
+
+    private void updatePlayPauseButton() {
+        if (centerPlaySlot == null) return;
+        centerPlaySlot.removeAllViews();
+        boolean playing = player != null && player.isPlaying();
+        centerPlaySlot.setContentDescription(playing ? "Pause" : "Play");
+
+        Drawable icon = HostUiBridge.resolveDrawable(
+            this, playing ? HostUiBridge.ICON_PAUSE : HostUiBridge.ICON_PLAY
+        );
+        if (icon != null) {
+            ImageView image = new ImageView(this);
+            image.setImageDrawable(icon);
+            image.setColorFilter(Color.WHITE);
+            image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            image.setPadding(dp(18), dp(18), dp(18), dp(18));
+            centerPlaySlot.addView(image, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        } else {
+            TextView text = new TextView(this);
+            text.setText(playing ? "Ⅱ" : "▶");
+            text.setTextColor(Color.WHITE);
+            text.setTextSize(21f);
+            text.setGravity(Gravity.CENTER);
+            centerPlaySlot.addView(text, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
     }
 
     private void updateProgressUi() {
@@ -618,7 +769,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         if (timeTotal != null) timeTotal.setText(dur > 0 ? formatMs(dur) : "--:--");
         if (seekBar != null && dur > 0) {
             int progress = (int) Math.min(1000L, Math.max(0L, (pos * 1000L) / dur));
+            long buffered = Math.max(pos, player.getBufferedPosition());
+            int secondary = (int) Math.min(1000L, Math.max(0L, (buffered * 1000L) / dur));
             seekBar.setProgress(progress);
+            seekBar.setSecondaryProgress(secondary);
         }
     }
 
@@ -653,10 +807,31 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
     private void setControlsVisible(boolean visible) {
         controlsVisible = visible && !screenLocked;
-        if (topBar != null) topBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
-        if (bottomBar != null) bottomBar.setVisibility(controlsVisible ? View.VISIBLE : View.GONE);
+        int visibility = controlsVisible ? View.VISIBLE : View.GONE;
+        if (topBar != null) topBar.setVisibility(visibility);
+        if (bottomBar != null) bottomBar.setVisibility(visibility);
+        if (centerControls != null) centerControls.setVisibility(visibility);
         if (controlsVisible) scheduleControlsAutoHide();
         else main.removeCallbacks(hideControlsRunnable);
+        syncUiTicker();
+    }
+
+    private void syncUiTicker() {
+        main.removeCallbacks(uiTick);
+        if (controlsVisible && !screenLocked && player != null && player.isPlaying()
+            && !isFinishing() && !isDestroyed()) {
+            main.post(uiTick);
+        } else {
+            updateProgressUi();
+        }
+    }
+
+    private void syncProgressSaver() {
+        main.removeCallbacks(progressSaver);
+        if (player != null && player.isPlaying() && libraryStore != null
+            && libraryStore.getRememberProgress() && !isFinishing() && !isDestroyed()) {
+            main.postDelayed(progressSaver, 15_000L);
+        }
     }
 
     private void scheduleControlsAutoHide() {
@@ -672,7 +847,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             controlsVisible = false;
             if (topBar != null) topBar.setVisibility(View.GONE);
             if (bottomBar != null) bottomBar.setVisibility(View.GONE);
+            if (centerControls != null) centerControls.setVisibility(View.GONE);
             main.removeCallbacks(hideControlsRunnable);
+            syncUiTicker();
         } else {
             setControlsVisible(true);
         }
@@ -841,6 +1018,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             .setTitle("Playback speed")
             .setItems(labels, (d, idx) -> {
                 if (player != null) player.setPlaybackParameters(new PlaybackParameters(SPEEDS[idx]));
+                if (speedChip != null) speedChip.setText(SPEEDS[idx] + "×");
             })
             .show();
     }
@@ -1009,6 +1187,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     protected void onPause() {
         super.onPause();
         saveCurrentPosition();
+        main.removeCallbacks(uiTick);
+        main.removeCallbacks(progressSaver);
         if (player != null) player.pause();
     }
 
@@ -1021,6 +1201,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         main.removeCallbacks(hideControlsRunnable);
         main.removeCallbacks(hideHudRunnable);
         main.removeCallbacks(hideUnlockRunnable);
+        saveCurrentPosition();
         executor.shutdownNow();
         if (player != null) { player.release(); player = null; }
     }
