@@ -17,6 +17,6 @@ include(":patches", ":extensions:stremio")
 
 configure<app.morphe.patches.gradle.SettingsExtension> {
     extensions {
-        proguardRules(rootProject.projectDir.resolve("extensions/proguard-rules.pro").toString())
+        proguardFiles(rootProject.projectDir.resolve("extensions/proguard-rules.pro").toString())
     }
 }
