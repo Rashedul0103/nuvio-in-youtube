@@ -43,7 +43,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
-          build-root-directory: morphe-patch
 
       - name: Build Android Patch Bundle (.mpp)
         run: gradle buildAndroid --no-daemon --stacktrace

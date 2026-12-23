@@ -238,6 +238,7 @@ internal val PlayerSettingsMenuFingerprint = fingerprint {
   const versionsToml = `[versions]
 morphe-patcher = "2.9.0"
 morphe-patches-library = "2.4.0"
+smali = "3.0.9"
 kotlin = "2.1.20"
 ${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.1"\n'}animalsniffer = "1.7.1"
 
@@ -245,6 +246,7 @@ ${useOrgJson ? '' : 'gson = "2.11.0"\n'}${reuseHostPlayer ? '' : 'media3 = "1.5.
 morphe-patcher = { module = "io.github.morpheapp:morphe-patcher", version.ref = "morphe-patcher" }
 morphe-patches-library = { module = "io.github.morpheapp:morphe-patches-library", version.ref = "morphe-patches-library" }
 morphe-extensions-library = { module = "io.github.morpheapp:morphe-extensions-library", version.ref = "morphe-patches-library" }
+smali = { module = "com.android.tools.smali:smali", version.ref = "smali" }
 ${useOrgJson ? '' : 'gson = { module = "com.google.code.gson:gson", version.ref = "gson" }\n'}${
     reuseHostPlayer
       ? ''
