@@ -131,10 +131,7 @@ public final class HostUiBridge {
 
     /** Lets official Morphe patches (SponsorBlock, RYD) skip irrelevant YT API calls. */
     public static boolean isStremioVideoId(String videoId) {
-        if (true) {
-            return stremioPlaybackActive || (videoId != null && videoId.startsWith(STREAM_ID_PREFIX));
-        }
-        return false;
+        return stremioPlaybackActive || (videoId != null && videoId.startsWith(STREAM_ID_PREFIX));
     }
 
     /** Attempts to hand a direct HTTP URL to YouTube's actual internal player. */

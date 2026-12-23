@@ -33,6 +33,9 @@ public final class AddonStore {
     private static final boolean ENCRYPT_ENABLED = true;
     private static volatile AddonStore instance;
 
+    private static final java.util.concurrent.ExecutorService INIT_POOL = Executors.newSingleThreadExecutor();
+    private volatile boolean initializedAsync = false;
+
     private final SharedPreferences prefs;
 
     private AddonStore(Context context) {
@@ -50,7 +53,9 @@ public final class AddonStore {
     }
 
     public void ensureInitializedAsync() {
-        Executors.newSingleThreadExecutor().execute(this::getManifestUrls);
+        if (initializedAsync) return;
+        initializedAsync = true;
+        INIT_POOL.execute(this::getManifestUrls);
     }
 
     public synchronized List<String> getManifestUrls() {

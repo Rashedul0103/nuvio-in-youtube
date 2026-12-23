@@ -263,17 +263,21 @@ public final class StremioActivity extends Activity {
                     }
                 } catch (Throwable ignored) {}
                 final boolean saved = ok;
-                main.post(() -> Toast.makeText(
-                    this,
-                    saved ? "Backup exported." : "Could not write backup file.",
-                    Toast.LENGTH_SHORT
-                ).show());
+                main.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(
+                        this,
+                        saved ? "Backup exported." : "Could not write backup file.",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                });
             });
         } else if (requestCode == REQ_IMPORT_BACKUP) {
             executor.execute(() -> {
                 String raw = readUriBounded(uri, MAX_BACKUP_BYTES);
                 boolean ok = raw != null && libraryStore.importBackupJson(raw, addonStore);
                 main.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     Toast.makeText(
                         this,
                         ok ? "Backup imported." : "Invalid or oversized backup file.",
@@ -326,6 +330,7 @@ public final class StremioActivity extends Activity {
                 }
             }
             main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 addons.clear();
                 addons.addAll(loaded);
                 heroItems.clear();
@@ -497,7 +502,7 @@ public final class StremioActivity extends Activity {
             if (res.error != null || metas == null) {
                 final String errMsg = res.error != null ? res.error : "Could not load catalog.";
                 main.post(() -> {
-                    if (!"home".equals(activeTab)) return;
+                    if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
                     sectionSlot.removeAllViews();
                     LinearLayout errRow = new LinearLayout(this);
                     errRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -531,7 +536,7 @@ public final class StremioActivity extends Activity {
 
             final boolean isStale = res.fromStaleCache;
             main.post(() -> {
-                if (!"home".equals(activeTab)) return;
+                if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
                 if (isStale && !homeStaleBannerShown && homeBannerSlot != null) {
                     homeStaleBannerShown = true;
                     LinearLayout banner = new LinearLayout(this);
@@ -872,7 +877,7 @@ public final class StremioActivity extends Activity {
                 }
             }
             main.post(() -> {
-                if (!"search".equals(activeTab)) return;
+                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)) return;
                 target.removeViews(1, Math.max(0, target.getChildCount() - 1));
                 if (found.isEmpty()) {
                     target.addView(label("No matches found across your addons.", 13, false, textSecondary));
@@ -1022,7 +1027,7 @@ public final class StremioActivity extends Activity {
                 list.sort((a, b) -> Integer.compare(parseYear(b.optString("releaseInfo", "0")), parseYear(a.optString("releaseInfo", "0"))));
             }
             main.post(() -> {
-                if (!"search".equals(activeTab)) return;
+                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)) return;
                 gridSlot.removeAllViews();
                 if (list.isEmpty()) {
                     gridSlot.addView(label("No titles found for this filter.", 13, false, textSecondary));
@@ -1467,6 +1472,7 @@ public final class StremioActivity extends Activity {
             executor.execute(() -> {
                 StremioClient.Result<JSONObject> res = client.fetchManifest(raw);
                 main.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (res.error != null || res.data == null) {
                         Toast.makeText(this, res.error != null ? res.error : "Invalid manifest", Toast.LENGTH_LONG).show();
                         return;
@@ -1561,6 +1567,7 @@ public final class StremioActivity extends Activity {
                         ? "OK · " + elapsed + " ms"
                         : "Failed · " + (tRes.error != null ? tRes.error : "Unreachable");
                     main.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
                         addonTestStatus.put(addon.manifestUrl, msg);
                         if ("settings".equals(activeTab)) renderActiveTab();
                     });
@@ -1686,7 +1693,10 @@ public final class StremioActivity extends Activity {
                 }
             }
             final JSONObject finalMeta = meta;
-            main.post(() -> showDetailsUi(metaId, type, fallbackName, fallbackPoster, finalMeta));
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                showDetailsUi(metaId, type, fallbackName, fallbackPoster, finalMeta);
+            });
         });
     }
 
@@ -1973,6 +1983,7 @@ public final class StremioActivity extends Activity {
 
             final int skippedFinal = skippedTorrents;
             main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 if (allStreams.isEmpty()) {
                     String msg = "No direct HTTP streams returned.";
                     if (skippedFinal > 0) msg += " (" + skippedFinal + " torrent/P2P links skipped.)";

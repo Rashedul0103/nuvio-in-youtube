@@ -14,7 +14,7 @@ Custom Morphe patch source built for `MorpheApp/morphe-patches-template` (**~4.9
 ## Update-Safe Tips
 1. Always patch with the **same signing keystore** in Morphe Manager so your addons, collections, and watch progress persist across updates.
 2. Periodically tap **Settings → Export backup (JSON)** to save an extra copy via Android's file picker.
-3. All patch hooks use `methodOrNull` and `Throwable` guards so YouTube or Morphe updates never crash the app.
+3. Uses a single unobfuscated `MainActivity` lifecycle hook (walking YouTube superclasses if inherited) plus a pure programmatic Media3 `SurfaceView` player and `Throwable` guards — zero fragile string fingerprints or XML layout lookups.
 
 ## Build & Add to Morphe Manager
 1. Push this repository to GitHub at `https://github.com/Rashedul0103/nuvio-in-youtube`.

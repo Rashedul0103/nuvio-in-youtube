@@ -1,13 +1,16 @@
 package app.tubestream.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
+import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.util.Document
+import java.lang.reflect.Modifier
 
 internal val stremioResourcePatch = resourcePatch(
     description = "Registers Stremio activities while reusing YouTube's existing drawables and theme tokens."
@@ -17,13 +20,6 @@ internal val stremioResourcePatch = resourcePatch(
             val appNode = document.getElementsByTagName("application").item(0)
                 ?: return@use
             val doc = appNode.ownerDocument
-
-            // Optional cleartext HTTP toggle for local/debrid HTTP relays
-            if (false) {
-                val attr = doc.createAttribute("android:usesCleartextTraffic")
-                attr.value = "true"
-                appNode.attributes.setNamedItem(attr)
-            }
 
             fun addActivity(className: String, configChanges: String, theme: String) {
                 val exists = (0 until appNode.childNodes.length).any { idx ->
@@ -35,6 +31,7 @@ internal val stremioResourcePatch = resourcePatch(
                 val activity = doc.createElement("activity")
                 activity.setAttribute("android:name", className)
                 activity.setAttribute("android:exported", "false")
+                activity.setAttribute("android:hardwareAccelerated", "true")
                 activity.setAttribute("android:configChanges", configChanges)
                 activity.setAttribute("android:theme", theme)
                 appNode.appendChild(activity)
@@ -47,7 +44,7 @@ internal val stremioResourcePatch = resourcePatch(
             )
             addActivity(
                 "app.tubestream.extension.stremio.YouTubeStyledPlayerActivity",
-                "orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden",
+                "orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode",
                 "@android:style/Theme.Black.NoTitleBar.Fullscreen"
             )
         }
@@ -92,40 +89,70 @@ val stremioIntegrationPatch = bytecodePatch(
     extendWith("extensions/stremio.mpe")
 
     execute {
-        // Strategy: LOGO-SLOT (Recommended — brand-agnostic top-left toolbar slot hook; survives Morphe Custom Branding)
-        TopBarLogoFingerprint.methodOrNull?.addInstruction(
-            0,
-            "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->attachLogoEntry(Landroid/view/ViewGroup;)V"
-        )
-
-        // Optional host overlay hooks use methodOrNull so a YouTube update never breaks patching
-        PlayerCaptionButtonFingerprint.methodOrNull?.addInstructions(
-            0,
-            """
-                invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostCaptionButtonClicked(Landroid/view/View;)Z
-                move-result v0
-                if-eqz v0, :continue_yt_cc
-                return-void
-                :continue_yt_cc
-            """
-        )
-
-        PlayerSettingsMenuFingerprint.methodOrNull?.addInstructions(
-            0,
-            """
-                invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostSettingsButtonClicked(Landroid/view/View;)Z
-                move-result v0
-                if-eqz v0, :continue_yt_settings
-                return-void
-                :continue_yt_settings
-            """
-        )
-
-        if (true) {
-            YouTubeThemeCheckFingerprint.methodOrNull?.addInstruction(
-                0,
-                "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->syncHostTheme(Landroid/content/Context;)V"
+        // Strategy: LOGO-SLOT via unobfuscated MainActivity lifecycle hook.
+        // Never fails silently — works for YouTube, Premium, Music, and any custom Morphe logo.
+        val hostClassDef = MainActivityTargets.ACTIVITY_DESCRIPTORS
+            .firstNotNullOfOrNull { descriptor -> classDefByOrNull(descriptor) }
+            ?: throw PatchException(
+                "Could not locate YouTube MainActivity/WatchWhileActivity in APK."
             )
+
+        // Walk up the in-APK superclass chain in case MainActivity inherits its lifecycle method
+        // from an intermediate base class in YouTube 21.35.448 (stopping before framework classes).
+        var currentClass = hostClassDef
+        var resolvedClassType: String? = null
+        var resolvedMethodTriple: Triple<String, List<String>, String>? = null
+        val visited = mutableSetOf<String>()
+
+        while (visited.add(currentClass.type)) {
+            if (currentClass.type.startsWith("Landroid/")) break
+            val match = MainActivityTargets.LIFECYCLE_METHODS.firstOrNull { (methodName, params, ret) ->
+                currentClass.methods.any { m ->
+                    m.name == methodName &&
+                        m.returnType == ret &&
+                        m.parameterTypes.map { it.toString() } == params &&
+                        !Modifier.isStatic(m.accessFlags) &&
+                        !Modifier.isAbstract(m.accessFlags) &&
+                        !Modifier.isNative(m.accessFlags) &&
+                        m.implementation != null &&
+                        m.implementation!!.registerCount >= 1 + m.parameterTypes.size
+                }
+            }
+            if (match != null) {
+                resolvedClassType = currentClass.type
+                resolvedMethodTriple = match
+                break
+            }
+            val superType = currentClass.superclass ?: break
+            currentClass = classDefByOrNull(superType) ?: break
         }
+
+        val targetType = resolvedClassType
+            ?: throw PatchException(
+                "Could not locate onResume/onPostCreate/onStart/onCreate on ${hostClassDef.type} or its YouTube superclasses."
+            )
+        val (methodName, params, ret) = resolvedMethodTriple!!
+        val targetClass = mutableClassDefBy(targetType)
+        val targetMethod = targetClass.methods.first { m ->
+            m.name == methodName &&
+                m.returnType == ret &&
+                m.parameterTypes.map { it.toString() } == params &&
+                !Modifier.isStatic(m.accessFlags) &&
+                m.implementation != null
+        }
+
+        // Inject before the final return-void so YouTube has initialized its decor view & theme.
+        // Verified non-static instance method: p0 is guaranteed to be the Activity instance.
+        val instructions = targetMethod.implementation!!.instructions
+        val returnIndex = instructions.indexOfLast {
+            it.opcode.name.startsWith("RETURN")
+        }.takeIf { it >= 0 }
+            ?: throw PatchException("No return instruction found in $targetType->$methodName.")
+
+        targetMethod.addInstruction(
+            returnIndex,
+            "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostActivityResume(Landroid/app/Activity;)V"
+        )
     }
 }
+

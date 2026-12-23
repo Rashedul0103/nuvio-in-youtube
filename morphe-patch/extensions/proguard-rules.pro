@@ -2,6 +2,6 @@
 -keep class app.tubestream.extension.stremio.HostUiBridge { *; }
 -keep class app.tubestream.extension.stremio.StremioActivity { *; }
 -keep class app.tubestream.extension.stremio.YouTubeStyledPlayerActivity { *; }
--keep class app.tubestream.extension.stremio.LibraryStore$* { <fields>; }
+-keepclassmembers class app.tubestream.extension.stremio.** { *; }
 -keepattributes Signature, *Annotation*
 -dontwarn androidx.media3.**

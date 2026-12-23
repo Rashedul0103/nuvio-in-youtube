@@ -132,14 +132,14 @@ public final class StremioClient {
         try {
             StringBuilder extra = new StringBuilder();
             if (genre != null && !genre.isEmpty() && !"All".equalsIgnoreCase(genre)) {
-                extra.append("genre=").append(URLEncoder.encode(genre, "UTF-8"));
+                extra.append("genre=").append(encodeSegment(genre));
             }
             if (search != null && !search.isEmpty()) {
                 if (extra.length() > 0) extra.append("&");
-                extra.append("search=").append(URLEncoder.encode(search, "UTF-8"));
+                extra.append("search=").append(encodeSegment(search));
             }
-            String encodedType = URLEncoder.encode(type, "UTF-8");
-            String encodedCatalogId = URLEncoder.encode(catalogId, "UTF-8");
+            String encodedType = encodeSegment(type);
+            String encodedCatalogId = encodeSegment(catalogId);
             String path = extra.length() > 0
                 ? String.format("/catalog/%s/%s/%s.json", encodedType, encodedCatalogId, extra)
                 : String.format("/catalog/%s/%s.json", encodedType, encodedCatalogId);
@@ -154,8 +154,8 @@ public final class StremioClient {
 
     public Result<JSONObject> fetchMeta(String baseUrl, String type, String id) {
         try {
-            String encodedType = URLEncoder.encode(type, "UTF-8");
-            String encodedId = URLEncoder.encode(id, "UTF-8");
+            String encodedType = encodeSegment(type);
+            String encodedId = encodeSegment(id);
             return getJsonCached(buildResourceUrl(baseUrl, String.format("/meta/%s/%s.json", encodedType, encodedId)), TTL_META_MS);
         } catch (Throwable t) {
             return Result.fail("Details request failed.");
@@ -164,8 +164,8 @@ public final class StremioClient {
 
     public Result<StreamBatch> fetchHttpStreams(String baseUrl, String addonName, String type, String videoId) {
         try {
-            String encodedType = URLEncoder.encode(type, "UTF-8");
-            String encodedId = URLEncoder.encode(videoId, "UTF-8");
+            String encodedType = encodeSegment(type);
+            String encodedId = encodeSegment(videoId);
             // Never cache stream responses (debrid URLs often expire)
             Result<JSONObject> res = getJson(buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId)));
             if (res.error != null || res.data == null) return Result.fail(res.error);
@@ -218,8 +218,8 @@ public final class StremioClient {
 
     public Result<List<SubtitleCandidate>> fetchSubtitles(String baseUrl, String addonName, String type, String videoId) {
         try {
-            String encodedType = URLEncoder.encode(type, "UTF-8");
-            String encodedId = URLEncoder.encode(videoId, "UTF-8");
+            String encodedType = encodeSegment(type);
+            String encodedId = encodeSegment(videoId);
             Result<JSONObject> res = getJson(buildResourceUrl(baseUrl, String.format("/subtitles/%s/%s.json", encodedType, encodedId)));
             if (res.error != null || res.data == null) return Result.fail(res.error);
 
@@ -384,6 +384,10 @@ public final class StremioClient {
             }
         }
         return Result.fail("Too many redirects from addon.");
+    }
+
+    private static String encodeSegment(String value) throws Exception {
+        return URLEncoder.encode(value != null ? value : "", "UTF-8").replace("+", "%20");
     }
 
     public static String stripManifest(String url) {
