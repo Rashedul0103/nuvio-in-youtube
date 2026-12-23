@@ -100,4 +100,11 @@ test('generated standalone ExoPlayer matches the optimized SurfaceView player', 
   assert.match(player.content, /buildCenterControls\(\)/);
   assert.doesNotMatch(player.content, /androidx\.media3\.ui\.PlayerView/);
   assert.doesNotMatch(player.content, /playerView\.setPlayer\(player\)/);
+
+  const gradle = files.find(file => file.path === 'extensions/stremio/build.gradle.kts');
+  const versions = files.find(file => file.path === 'gradle/libs.versions.toml');
+  assert.ok(gradle, 'Android extension Gradle file should be generated');
+  assert.ok(versions, 'Gradle version catalog should be generated');
+  assert.doesNotMatch(gradle.content, /media3\.ui/);
+  assert.doesNotMatch(versions.content, /media3-ui/);
 });
