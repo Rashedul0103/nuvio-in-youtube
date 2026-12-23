@@ -43,7 +43,6 @@ import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
-import androidx.media3.ui.SubtitleView;
 
 import org.json.JSONObject;
 
@@ -59,8 +58,8 @@ import java.util.concurrent.Executors;
 
 /**
  * Default Player: Media3 ExoPlayer (~4.9 MB bundled AARs) with 100% programmatic
- * SurfaceView + SubtitleView + YouTube-styled controls (ZERO XML layout/R.id lookups,
- * preventing Resources$NotFoundException inside patched YouTube 21.35.448 APKs).
+ * SurfaceView + TextView subtitle overlay + YouTube-styled controls (ZERO media3-ui, XML layout,
+ * or R.id lookups, preventing Resources$NotFoundException inside patched YouTube 21.35.448 APKs).
  *
  * Supports HLS, MKV, multi-audio, .srt/.vtt subtitles, text size & sync delay controls,
  * screen lock, vertical brightness/volume swipes, double-tap seek, next-episode countdown,
@@ -78,8 +77,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private ExoPlayer player;
     private FrameLayout videoStage;
     private SurfaceView videoSurface;
-    private SubtitleView subtitleView;
-    private TextView fallbackCueText;
+    private TextView subtitleText;
     private AudioManager audioManager;
     private DefaultHttpDataSource.Factory httpFactory;
     private LibraryStore libraryStore;
@@ -234,25 +232,20 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        // Guarded Media3 SubtitleView (pure Canvas, zero XML) with plain TextView fallback
-        try {
-            subtitleView = new SubtitleView(this);
-            subtitleView.setApplyEmbeddedStyles(true);
-            root.addView(subtitleView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ));
-        } catch (Throwable ignored) {
-            subtitleView = null;
-            fallbackCueText = new TextView(this);
-            fallbackCueText.setTextColor(Color.WHITE);
-            fallbackCueText.setGravity(Gravity.CENTER_HORIZONTAL);
-            fallbackCueText.setShadowLayer(4f, 0f, 1f, Color.BLACK);
-            fallbackCueText.setPadding(dp(24), 0, dp(24), dp(42));
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
-            );
-            root.addView(fallbackCueText, flp);
-        }
+        // Zero-dependency crisp subtitle overlay (avoids media3-ui / recyclerview inside patched YouTube)
+        subtitleText = new TextView(this);
+        subtitleText.setTextColor(Color.WHITE);
+        subtitleText.setGravity(Gravity.CENTER_HORIZONTAL);
+        subtitleText.setShadowLayer(5f, 0f, 1.5f, Color.BLACK);
+        subtitleText.setBackground(pillBg(Color.argb(140, 0, 0, 0), 6));
+        subtitleText.setPadding(dp(12), dp(4), dp(12), dp(4));
+        subtitleText.setVisibility(View.GONE);
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        flp.setMargins(dp(20), 0, dp(20), dp(48));
+        root.addView(subtitleText, flp);
         applySubtitleSize();
 
         topBar = new LinearLayout(this);
@@ -352,14 +345,22 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             .setAllowCrossProtocolRedirects(true);
         applyProxyHeaders(proxyHeadersJson);
 
-        player = new ExoPlayer.Builder(this)
-            .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
-            .build();
-        player.setVideoSurfaceView(videoSurface);
+        try {
+            player = new ExoPlayer.Builder(this)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                .build();
+            player.setVideoSurfaceView(videoSurface);
 
-        long resumeMs = (libraryStore.getRememberProgress() && videoId != null)
-            ? libraryStore.getPositionMs(videoId) : 0L;
-        loadMediaItem(streamUrl, null, resumeMs);
+            long resumeMs = (libraryStore.getRememberProgress() && videoId != null)
+                ? libraryStore.getPositionMs(videoId) : 0L;
+            loadMediaItem(streamUrl, null, resumeMs);
+        } catch (Throwable t) {
+            android.util.Log.e("TubeStream", "ExoPlayer init failed", t);
+            Toast.makeText(this, "Built-in player unavailable (" + t.getClass().getSimpleName() + ") — opening external player.", Toast.LENGTH_LONG).show();
+            openInExternalPlayer();
+            finish();
+            return;
+        }
 
         player.addListener(new Player.Listener() {
             @Override
@@ -374,18 +375,20 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
             @Override
             public void onCues(CueGroup cueGroup) {
-                if (cueGroup == null) return;
-                if (subtitleView != null) {
-                    subtitleView.setCues(cueGroup.cues);
-                } else if (fallbackCueText != null) {
-                    StringBuilder sb = new StringBuilder();
-                    for (Cue cue : cueGroup.cues) {
-                        if (cue.text != null && cue.text.length() > 0) {
-                            if (sb.length() > 0) sb.append('\n');
-                            sb.append(cue.text);
-                        }
+                if (cueGroup == null || subtitleText == null) return;
+                StringBuilder sb = new StringBuilder();
+                for (Cue cue : cueGroup.cues) {
+                    if (cue.text != null && cue.text.length() > 0) {
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(cue.text);
                     }
-                    fallbackCueText.setText(sb.toString());
+                }
+                if (sb.length() > 0) {
+                    subtitleText.setText(sb.toString());
+                    subtitleText.setVisibility(View.VISIBLE);
+                } else {
+                    subtitleText.setText("");
+                    subtitleText.setVisibility(View.GONE);
                 }
             }
 
@@ -683,10 +686,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     }
 
     private void applySubtitleSize() {
-        if (subtitleView != null) {
-            subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SIZE_SP[subtitleSizeIdx]);
-        } else if (fallbackCueText != null) {
-            fallbackCueText.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SIZE_SP[subtitleSizeIdx]);
+        if (subtitleText != null) {
+            subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SIZE_SP[subtitleSizeIdx]);
         }
     }
 
@@ -879,7 +880,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
     private void openSubtitleMenu() {
         Toast.makeText(this, "Loading subtitle addons...", Toast.LENGTH_SHORT).show();
-        executor.execute(() -> {
+        safeExec(() -> {
             List<StremioClient.SubtitleCandidate> found = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
                 if (!addonStore.isEnabled(url)) continue;
@@ -960,7 +961,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private void launchNextEpisode() {
         if (nextVideoId == null || nextVideoId.isEmpty()) return;
         final String targetId = nextVideoId;
-        executor.execute(() -> {
+        safeExec(() -> {
             List<StremioClient.StreamCandidate> candidates = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
                 if (!addonStore.isEnabled(url)) continue;
@@ -1015,6 +1016,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         d.setColor(color);
         d.setCornerRadius(dp(radiusDp));
         return d;
+    }
+
+    private void safeExec(Runnable task) {
+        if (task == null || isFinishing() || isDestroyed() || executor.isShutdown()) return;
+        try {
+            executor.execute(task);
+        } catch (Throwable ignored) {}
     }
 
     private int dp(int value) {

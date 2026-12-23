@@ -140,72 +140,113 @@ public final class StremioActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        addonStore = AddonStore.getInstance(this);
-        libraryStore = new LibraryStore(this);
-        client = new StremioClient(this);
-        boolean darkMode = StremioExtension.isDarkMode(this);
+        try {
+            addonStore = AddonStore.getInstance(this);
+            libraryStore = new LibraryStore(this);
+            client = new StremioClient(this);
+            boolean darkMode = StremioExtension.isDarkMode(this);
 
-        bgColor = HostUiBridge.resolveBgColor(this, darkMode);
-        surfaceColor = HostUiBridge.resolveSurfaceColor(this, darkMode);
-        textPrimary = HostUiBridge.resolveTextPrimary(this, darkMode);
-        textSecondary = HostUiBridge.resolveTextSecondary(this, darkMode);
-        dividerColor = HostUiBridge.resolveDividerColor(this, darkMode);
-        accentColor = HostUiBridge.resolveAccentRed(this);
-        HostUiBridge.syncSystemBars(this, bgColor, darkMode);
+            bgColor = HostUiBridge.resolveBgColor(this, darkMode);
+            surfaceColor = HostUiBridge.resolveSurfaceColor(this, darkMode);
+            textPrimary = HostUiBridge.resolveTextPrimary(this, darkMode);
+            textSecondary = HostUiBridge.resolveTextSecondary(this, darkMode);
+            dividerColor = HostUiBridge.resolveDividerColor(this, darkMode);
+            accentColor = HostUiBridge.resolveAccentRed(this);
+            HostUiBridge.syncSystemBars(this, bgColor, darkMode);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(bgColor);
+            LinearLayout root = new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setBackgroundColor(bgColor);
 
-        // Minimal top bar (no duplicate Search or Hero layout buttons)
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(8), dp(8), dp(14), dp(8));
+            // Minimal top bar (no duplicate Search or Hero layout buttons)
+            LinearLayout topBar = new LinearLayout(this);
+            topBar.setOrientation(LinearLayout.HORIZONTAL);
+            topBar.setGravity(Gravity.CENTER_VERTICAL);
+            topBar.setPadding(dp(8), dp(8), dp(14), dp(8));
 
-        View backBtn = HostUiBridge.createOverlayButton(
-            this, HostUiBridge.ICON_BACK, "←", "Back", false, v -> onBackPressed()
-        );
-        topBar.addView(backBtn);
+            View backBtn = HostUiBridge.createOverlayButton(
+                this, HostUiBridge.ICON_BACK, "←", "Back", false, v -> onBackPressed()
+            );
+            topBar.addView(backBtn);
 
-        headerTitle = label("TubeStream", 17, true, textPrimary);
-        headerTitle.setPadding(dp(6), 0, 0, 0);
-        topBar.addView(headerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            headerTitle = label("TubeStream", 17, true, textPrimary);
+            headerTitle.setPadding(dp(6), 0, 0, 0);
+            topBar.addView(headerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        headerRefreshBtn = flatButton("↻ Refresh", textSecondary);
-        headerRefreshBtn.setTextSize(12f);
-        headerRefreshBtn.setPadding(dp(10), 0, dp(6), 0);
-        headerRefreshBtn.setOnClickListener(v -> reloadAddonsAndRender());
-        topBar.addView(headerRefreshBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+            headerRefreshBtn = flatButton("↻ Refresh", textSecondary);
+            headerRefreshBtn.setTextSize(12f);
+            headerRefreshBtn.setPadding(dp(10), 0, dp(6), 0);
+            headerRefreshBtn.setOnClickListener(v -> reloadAddonsAndRender());
+            topBar.addView(headerRefreshBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
 
-        root.addView(topBar);
-        root.addView(divider());
+            root.addView(topBar);
+            root.addView(divider());
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        bodyContainer = new LinearLayout(this);
-        bodyContainer.setOrientation(LinearLayout.VERTICAL);
-        bodyContainer.setPadding(dp(12), dp(10), dp(12), dp(22));
-        scroll.addView(bodyContainer);
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            ScrollView scroll = new ScrollView(this);
+            scroll.setFillViewport(true);
+            bodyContainer = new LinearLayout(this);
+            bodyContainer.setOrientation(LinearLayout.VERTICAL);
+            bodyContainer.setPadding(dp(12), dp(10), dp(12), dp(22));
+            scroll.addView(bodyContainer);
+            root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        root.addView(divider());
-        bottomNav = new LinearLayout(this);
-        bottomNav.setOrientation(LinearLayout.HORIZONTAL);
-        bottomNav.setBackgroundColor(bgColor);
-        bottomNav.setPadding(dp(4), dp(2), dp(4), dp(6));
-        root.addView(bottomNav);
+            root.addView(divider());
+            bottomNav = new LinearLayout(this);
+            bottomNav.setOrientation(LinearLayout.HORIZONTAL);
+            bottomNav.setBackgroundColor(bgColor);
+            bottomNav.setPadding(dp(4), dp(2), dp(4), dp(6));
+            root.addView(bottomNav);
 
-        setContentView(root);
-        renderBottomNav();
-        reloadAddonsAndRender();
+            setContentView(root);
+            renderBottomNav();
+            reloadAddonsAndRender();
+        } catch (Throwable t) {
+            showStartupError(t);
+        }
+    }
+
+    private void showStartupError(Throwable t) {
+        try {
+            android.util.Log.e("TubeStream", "StremioActivity failed to start", t);
+            ScrollView sv = new ScrollView(this);
+            sv.setBackgroundColor(Color.parseColor("#0F0F0F"));
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(18), dp(28), dp(18), dp(24));
+            TextView title = new TextView(this);
+            title.setText("TubeStream failed to open");
+            title.setTextColor(Color.WHITE);
+            title.setTextSize(18f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            box.addView(title);
+            TextView detail = new TextView(this);
+            String msg = t.getClass().getName() + (t.getMessage() != null ? (": " + t.getMessage()) : "");
+            detail.setText(msg);
+            detail.setTextColor(Color.parseColor("#FF8A80"));
+            detail.setTextSize(13f);
+            detail.setPadding(0, dp(10), 0, dp(16));
+            box.addView(detail);
+            Button closeBtn = new Button(this);
+            closeBtn.setText("Close");
+            closeBtn.setOnClickListener(v -> finish());
+            box.addView(closeBtn);
+            sv.addView(box);
+            setContentView(sv);
+        } catch (Throwable ignored) {
+            finish();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if ("home".equals(activeTab) || "library".equals(activeTab)) {
-            renderActiveTab();
+        if (bodyContainer == null || headerTitle == null || addonStore == null) return;
+        try {
+            if ("home".equals(activeTab) || "library".equals(activeTab)) {
+                renderActiveTab();
+            }
+        } catch (Throwable t) {
+            showStartupError(t);
         }
     }
 
@@ -252,7 +293,7 @@ public final class StremioActivity extends Activity {
         Uri uri = data.getData();
 
         if (requestCode == REQ_EXPORT_BACKUP) {
-            executor.execute(() -> {
+            safeExec(() -> {
                 String json = libraryStore.exportBackupJson(addonStore.getManifestUrls());
                 boolean ok = false;
                 try (OutputStream out = getContentResolver().openOutputStream(uri)) {
@@ -273,7 +314,7 @@ public final class StremioActivity extends Activity {
                 });
             });
         } else if (requestCode == REQ_IMPORT_BACKUP) {
-            executor.execute(() -> {
+            safeExec(() -> {
                 String raw = readUriBounded(uri, MAX_BACKUP_BYTES);
                 boolean ok = raw != null && libraryStore.importBackupJson(raw, addonStore);
                 main.post(() -> {
@@ -313,7 +354,7 @@ public final class StremioActivity extends Activity {
         bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
         List<String> urls = addonStore.getManifestUrls();
 
-        executor.execute(() -> {
+        safeExec(() -> {
             List<LoadedAddon> loaded = new ArrayList<>();
             for (String url : urls) {
                 StremioClient.Result<JSONObject> res = client.fetchManifest(url);
@@ -496,7 +537,7 @@ public final class StremioActivity extends Activity {
 
     private void loadHomeCatalogShelf(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero) {
         sectionSlot.removeAllViews();
-        executor.execute(() -> {
+        safeExec(() -> {
             StremioClient.Result<JSONObject> res = client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, null, null);
             JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
             if (res.error != null || metas == null) {
@@ -860,7 +901,7 @@ public final class StremioActivity extends Activity {
 
         target.addView(label("Searching installed addons...", 12, false, textSecondary));
 
-        executor.execute(() -> {
+        safeExec(() -> {
             List<JSONObject> found = new ArrayList<>();
             Set<String> seenIds = new HashSet<>();
             for (CatalogRef ref : collectCatalogs("all", false)) {
@@ -1010,7 +1051,7 @@ public final class StremioActivity extends Activity {
         final String genre = "All".equals(discoverGenre) ? null : discoverGenre;
         final String sort = discoverSort;
 
-        executor.execute(() -> {
+        safeExec(() -> {
             StremioClient.Result<JSONObject> res =
                 client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, genre, null);
             JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
@@ -1469,7 +1510,7 @@ public final class StremioActivity extends Activity {
             String raw = input.getText().toString().trim();
             if (raw.isEmpty()) return;
             Toast.makeText(this, "Checking manifest...", Toast.LENGTH_SHORT).show();
-            executor.execute(() -> {
+            safeExec(() -> {
                 StremioClient.Result<JSONObject> res = client.fetchManifest(raw);
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -1560,7 +1601,7 @@ public final class StremioActivity extends Activity {
                 addonTestStatus.put(addon.manifestUrl, "Testing...");
                 renderActiveTab();
                 final long startMs = System.currentTimeMillis();
-                executor.execute(() -> {
+                safeExec(() -> {
                     StremioClient.Result<JSONObject> tRes = client.testManifestConnection(addon.manifestUrl);
                     long elapsed = Math.max(1L, System.currentTimeMillis() - startMs);
                     String msg = (tRes.error == null && tRes.data != null)
@@ -1681,7 +1722,7 @@ public final class StremioActivity extends Activity {
     // ==================== DETAILS, COLLECTIONS & STREAM PICKER ====================
     private void openDetailsDialog(String metaId, String type, String fallbackName, String fallbackPoster) {
         Toast.makeText(this, "Loading details...", Toast.LENGTH_SHORT).show();
-        executor.execute(() -> {
+        safeExec(() -> {
             JSONObject meta = null;
             for (LoadedAddon addon : addons) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
@@ -1951,7 +1992,7 @@ public final class StremioActivity extends Activity {
         String poster, String episodeLabel, String nextVideoId
     ) {
         Toast.makeText(this, "Finding direct HTTP streams...", Toast.LENGTH_SHORT).show();
-        executor.execute(() -> {
+        safeExec(() -> {
             List<StremioClient.StreamCandidate> allStreams = new ArrayList<>();
             List<String> errors = new ArrayList<>();
             int skippedTorrents = 0;
@@ -2464,6 +2505,13 @@ public final class StremioActivity extends Activity {
         long s = sec % 60L;
         if (h > 0) return String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s);
         return String.format(java.util.Locale.US, "%d:%02d", m, s);
+    }
+
+    private void safeExec(Runnable task) {
+        if (task == null || isFinishing() || isDestroyed() || executor.isShutdown()) return;
+        try {
+            executor.execute(task);
+        } catch (Throwable ignored) {}
     }
 
     private int dp(int value) {
