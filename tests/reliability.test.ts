@@ -62,3 +62,20 @@ test('addon resource matching respects resource type and id prefixes', () => {
   assert.equal(addonSupportsResource(manifest, 'stream', 'movie', 'kitsu:123'), false);
   assert.equal(addonSupportsResource(manifest, 'catalog', 'series'), true);
 });
+
+test('generated Android templates keep redirect guards and truthful subtitle controls', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const client = files.find(file => file.path.endsWith('/StremioClient.java'));
+  const poster = files.find(file => file.path.endsWith('/PosterLoader.java'));
+  const player = files.find(file => file.path.endsWith('/YouTubeStyledPlayerActivity.java'));
+
+  assert.ok(client, 'StremioClient.java should be generated');
+  assert.ok(poster, 'PosterLoader.java should be generated');
+  assert.ok(player, 'YouTubeStyledPlayerActivity.java should be generated');
+  assert.match(client.content, /isSafeRedirectTarget/);
+  assert.match(client.content, /Blocked HTTPS-to-HTTP addon redirect/);
+  assert.match(poster.content, /setInstanceFollowRedirects\(false\)/);
+  assert.match(poster.content, /isSafeRedirectTarget/);
+  assert.match(player.content, /private String formatMs\(long ms\)/);
+  assert.doesNotMatch(player.content, /subtitleDelayMs|Sync delay|openSubtitleDelayDialog/);
+});
