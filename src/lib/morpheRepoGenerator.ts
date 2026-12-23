@@ -547,6 +547,14 @@ ${extensionGradleDeps}
 `,
     },
     {
+      path: 'extensions/stremio/src/main/AndroidManifest.xml',
+      language: 'xml',
+      summary: 'Minimal manifest required by Android Gradle Plugin for compiling the extension module.',
+      content: `<?xml version="1.0" encoding="utf-8"?>
+<manifest />
+`,
+    },
+    {
       path: 'extensions/proguard-rules.pro',
       language: 'text',
       summary: 'ProGuard keep rules protecting Stremio entry points from R8 stripping.',
