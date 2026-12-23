@@ -7,7 +7,7 @@ Custom Morphe patch source built for `MorpheApp/morphe-patches-template` (**~4.9
 - **Player Mode:** Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)
 - **Overlay Buttons:** Reuses YouTube CC, Settings gear, Back, Next, Fullscreen & ripples
 - **JSON Parser:** Android built-in org.json (0 KB)
-- **Target YouTube Version:** `20.14.43`
+- **Target YouTube Version:** `21.35.448`
 - **Manifest Encryption:** `Enabled (Android Keystore AES-256-GCM)`
 - **Cleartext HTTP:** `Disabled (HTTPS only)`
 
@@ -22,4 +22,4 @@ Custom Morphe patch source built for `MorpheApp/morphe-patches-template` (**~4.9
 3. On your Vivo Android 12 phone, open **Morphe Manager → Settings → Patch Sources → Add Source** and enter:
    `Rashedul0103/nuvio-in-youtube`
 4. Keep official `MorpheApp/morphe-patches` enabled alongside it.
-5. Select YouTube `20.14.43` (full APK, not split APKM/XAPK), keep your official patches checked, enable **Stremio inside YouTube**, and tap **Patch**.
+5. Select YouTube `21.35.448` (full APK, not split APKM/XAPK), keep your official patches checked, enable **Stremio inside YouTube**, and tap **Patch**.

@@ -41,7 +41,7 @@ export const DEFAULT_PATCH_CONFIG: PatchConfig = {
   placement: 'logo-slot',
   allowCleartextHttp: false,
   requestTimeoutSec: 12,
-  youtubeTargetVersion: '20.14.43',
+  youtubeTargetVersion: '21.35.448',
   playerMode: 'v1-standalone',
   reuseHostOverlay: true,
   useAndroidOrgJson: true,

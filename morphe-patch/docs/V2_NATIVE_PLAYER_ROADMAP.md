@@ -7,6 +7,6 @@ Version 1 ships with `YouTubeStyledPlayerActivity` (AndroidX Media3 ExoPlayer) b
 
 ## Moving to v2 (Native YouTube Player)
 1. Validate addon installation, Keystore encryption, stream playback, and resume history on your Vivo Android 12 device using v1.
-2. Inspect YouTube `20.14.43` for its internal ExoPlayer `MediaSource` factory instead of overriding playback controller hooks.
+2. Inspect YouTube `21.35.448` for its internal ExoPlayer `MediaSource` factory instead of overriding playback controller hooks.
 3. Add a user toggle: "Use experimental native YouTube player" (default OFF).
 4. Skip SponsorBlock / RYD API requests when playing Stremio direct HTTP URLs.

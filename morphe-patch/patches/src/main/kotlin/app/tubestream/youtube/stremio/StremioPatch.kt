@@ -83,7 +83,7 @@ val stremioIntegrationPatch = bytecodePatch(
             apkFileType = ApkFileType.APK,
             appIconColor = 0xFF0033,
             targets = listOf(
-                AppTarget(version = "20.14.43")
+                AppTarget(version = "21.35.448")
             )
         )
     )

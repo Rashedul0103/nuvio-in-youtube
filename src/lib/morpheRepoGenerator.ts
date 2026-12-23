@@ -92,7 +92,7 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
   const repo = config.repoName.trim() || 'tubestream-morphe-patches';
   const author = config.authorName.trim() || 'TubeStream';
   const timeoutMs = Math.max(4, Math.min(30, config.requestTimeoutSec)) * 1000;
-  const ytVersion = config.youtubeTargetVersion.trim() || '20.14.43';
+  const ytVersion = config.youtubeTargetVersion.trim() || '21.35.448';
   const reuseHostPlayer = config.playerMode === 'native-host-reuse';
   const reuseHostOverlay = config.reuseHostOverlay;
   const useOrgJson = config.useAndroidOrgJson;
