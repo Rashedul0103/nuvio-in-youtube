@@ -105,7 +105,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private boolean nextBannerDismissed = false;
     private int nextCountdownSec = 8;
     private int subtitleSizeIdx = 1;
-    private int subtitleDelayMs = 0;
 
     private float gestureStartY = 0f;
     private float gestureStartBrightness = 0.5f;
@@ -897,7 +896,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 List<CharSequence> labels = new ArrayList<>();
                 labels.add("Off");
                 labels.add("Text size: " + SUB_SIZES[subtitleSizeIdx]);
-                labels.add("Sync delay: " + formatDelay(subtitleDelayMs));
                 for (StremioClient.SubtitleCandidate sc : found) labels.add(sc.lang + " · " + sc.addonName);
                 new AlertDialog.Builder(this)
                     .setTitle("Captions")
@@ -909,16 +907,12 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                             Toast.makeText(this, "Subtitle size: " + SUB_SIZES[subtitleSizeIdx], Toast.LENGTH_SHORT).show();
                             return;
                         }
-                        if (idx == 2) {
-                            openSubtitleDelayDialog();
-                            return;
-                        }
                         long pos = player.getCurrentPosition();
                         if (idx == 0) {
                             captionsActive = false;
                             loadMediaItem(streamUrl, null, pos);
                         } else {
-                            int subIdx = idx - 3;
+                            int subIdx = idx - 2;
                             if (subIdx < 0 || subIdx >= found.size()) return;
                             captionsActive = true;
                             loadMediaItem(streamUrl, found.get(subIdx).url, pos);
@@ -929,33 +923,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                     .show();
             });
         });
-    }
-
-    private void openSubtitleDelayDialog() {
-        if (isFinishing() || isDestroyed()) return;
-        final int[] steps = {-2000, -1000, -500, 0, 500, 1000, 2000};
-        CharSequence[] items = new CharSequence[steps.length];
-        for (int i = 0; i < steps.length; i++) items[i] = formatDelay(steps[i]);
-        new AlertDialog.Builder(this)
-            .setTitle("Subtitle sync delay")
-            .setItems(items, (d, idx) -> {
-                subtitleDelayMs = steps[idx];
-                Toast.makeText(this, "Sync delay set to " + formatDelay(subtitleDelayMs) + " (use VLC/MX for live offset shift)", Toast.LENGTH_SHORT).show();
-            })
-            .show();
-    }
-
-    private String formatDelay(int ms) {
-        return String.format(Locale.US, "%+.1fs", ms / 1000f);
-    }
-
-    private String formatMs(long ms) {
-        long sec = Math.max(0L, ms / 1000L);
-        long h = sec / 3600L;
-        long m = (sec % 3600L) / 60L;
-        long s = sec % 60L;
-        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
-        return String.format(Locale.US, "%d:%02d", m, s);
     }
 
     private void launchNextEpisode() {
