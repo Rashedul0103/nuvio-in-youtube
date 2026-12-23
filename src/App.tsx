@@ -243,10 +243,10 @@ export default function App() {
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div className="space-y-0.5">
                     <h2 className="font-display text-base font-semibold">
-                      Reuse YouTube components to stay lightweight
+                      Reuse host visuals to stay lightweight
                     </h2>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      Reuses YouTube’s player, CC caption button, Settings gear, theme colors, and Android’s built-in <span className="font-mono">org.json</span>.
+                      Reuses YouTube-provided icon assets and theme colors where available, plus Android’s built-in <span className="font-mono">org.json</span>. Standalone mode still uses Media3 ExoPlayer; it does not reuse YouTube’s video player.
                     </p>
                   </div>
                   <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
