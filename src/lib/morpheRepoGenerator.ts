@@ -437,7 +437,7 @@ ${fingerprintBlock}
     {
       path: `patches/src/main/kotlin/${pkgPath}/youtube/stremio/StremioPatch.kt`,
       language: 'kotlin',
-      summary: 'Update-safe Morphe bytecodePatch and resourcePatch using methodOrNull guards so YouTube/patch updates never crash.',
+      summary: 'Morphe bytecode/resource patch using a verified YouTube Activity lifecycle hook, with explicit build failure when the supported target is missing.',
       content: `package ${pkg}.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
@@ -670,7 +670,7 @@ jobs:
 
 | Concern | Solution |
 |---|---|
-| **YouTube & Morphe updates** | Defaults to tapping YouTube's existing **top-left logo slot** with **zero visual changes** — ID, description, and leftmost-child position fallbacks plus hierarchy listeners keep it working even when Morphe Custom Branding shows Premium or a custom logo. All hooks use \`methodOrNull\` and \`Throwable\` guards. |
+| **YouTube & Morphe updates** | Uses the supported YouTube Activity lifecycle hook and a guarded top-left logo tap interceptor. The build fails clearly when no supported host Activity/lifecycle method is found. |
 | **Video Playback** | **Media3 ExoPlayer** (recommended default) with \`DefaultHttpDataSource\` custom \`proxyHeaders\`, HLS, MKV, multi-audio, playback speed, \`.srt\`/\`.vtt\` subtitles, plus **"Open in external player"** (VLC/MX/mpv) fallback. |
 | **Direct HTTP only** | Strict direct HTTP/HTTPS filtering skips torrent/\`infoHash\` entries cleanly. |
 | **Speed & Offline Resilience** | \`PosterLoader\` memory \`LruCache\` + 30 MB SHA-256 disk cache; \`StremioClient\` 15-min catalog & 1-hr meta disk TTL cache with stale fallback + tight 5s/9s timeouts. Streams are never cached. |
@@ -698,7 +698,7 @@ Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (**${
 ## Update-Safe Tips
 1. Always patch with the **same signing keystore** in Morphe Manager so your addons, collections, and watch progress persist across updates.
 2. Periodically tap **Settings → Export backup (JSON)** to save an extra copy via Android's file picker.
-3. All patch hooks use \`methodOrNull\` and \`Throwable\` guards so YouTube or Morphe updates never crash the app.
+3. The generated patch resolves a supported YouTube Activity lifecycle method and fails clearly when the target is not present.
 
 ## Build & Add to Morphe Manager
 1. Push this repository to GitHub at \`https://github.com/${owner}/${repo}\`.
