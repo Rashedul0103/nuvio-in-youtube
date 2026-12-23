@@ -9,6 +9,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.ActionMode;
 import android.view.DisplayCutout;
 import android.view.KeyEvent;
@@ -19,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.SearchEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -46,6 +48,7 @@ import java.util.WeakHashMap;
  * Every public method catches Throwable so YouTube can never crash.
  */
 public final class StremioExtension {
+    private static final String TAG = "TubeStream";
     private static final String PREF_HOST = "tubestream_host_state";
     private static final String KEY_DARK_MODE = "youtube_dark_mode";
     private static final int MENU_ID_STREMIO = 0x5354524D; // "STRM"
@@ -59,9 +62,10 @@ public final class StremioExtension {
     private static final String[] LOGO_ID_CANDIDATES = {
         "youtube_logo", "header_logo", "yt_toolbar_logo", "topbar_logo",
         "toolbar_logo", "action_bar_logo", "logo", "youtube_logo_container",
-        "logo_container", "yt_premium_logo", "header_brand", "custom_branding_logo",
-        "revanced_custom_header", "morphe_custom_header", "app_bar_logo",
-        "toolbar_branding", "logo_view"
+        "logo_container", "yt_premium_logo", "youtube_premium_logo", "header_brand",
+        "header_logo_container", "toolbar_logo_container", "branding_logo",
+        "custom_branding_logo", "revanced_custom_header", "morphe_custom_header",
+        "app_bar_logo", "toolbar_branding", "logo_view"
     };
 
     private static volatile WeakReference<Context> lastHostContext = new WeakReference<>(null);
@@ -79,11 +83,11 @@ public final class StremioExtension {
             if (activity instanceof StremioActivity || activity instanceof YouTubeStyledPlayerActivity) return;
             String clsName = activity.getClass().getName();
             if (!clsName.contains("MainActivity") && !clsName.contains("WatchWhileActivity")) return;
+
             lastHostContext = new WeakReference<>(activity.getApplicationContext());
+            installLogoTouchInterceptor(activity);
             syncHostTheme(activity);
             AddonStore.getInstance(activity).ensureInitializedAsync();
-
-            installLogoTouchInterceptor(activity);
 
             View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
             if (decor == null) return;
@@ -97,13 +101,17 @@ public final class StremioExtension {
                 decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
                     Activity act = ref.get();
                     if (act == null || act.isFinishing() || act.isDestroyed()) return;
+                    installLogoTouchInterceptor(act);
                     long now = SystemClock.elapsedRealtime();
                     if (now - lastBindElapsedMs < 350L) return;
                     lastBindElapsedMs = now;
                     bindLogoInActivityRoot(act);
                 });
             }
-        } catch (Throwable ignored) {}
+            Log.d(TAG, "Hook attached to " + clsName);
+        } catch (Throwable t) {
+            Log.d(TAG, "onHostActivityResume error: " + t.getClass().getSimpleName());
+        }
     }
 
     /** Backwards-compatible toolbar hook helper. */
@@ -148,7 +156,7 @@ public final class StremioExtension {
             // Also bind a tight immediate parent wrapper if it strictly covers the logo area.
             if (slot.getParent() instanceof ViewGroup parent && parent != root) {
                 int screenW = root.getResources().getDisplayMetrics().widthPixels;
-                if (parent.getWidth() > 0 && parent.getWidth() < screenW * 0.45f) {
+                if (parent.getWidth() > 0 && parent.getWidth() < screenW * 0.46f) {
                     attachOpenListener(parent);
                 }
             }
@@ -178,7 +186,36 @@ public final class StremioExtension {
             Window.Callback existing = window.getCallback();
             if (existing == null || existing instanceof LogoTapWindowCallback) return;
             window.setCallback(new LogoTapWindowCallback(activity, existing));
-        } catch (Throwable ignored) {}
+            Log.d(TAG, "Wrapped Window.Callback (" + existing.getClass().getSimpleName() + ")");
+        } catch (Throwable t) {
+            Log.d(TAG, "installLogoTouchInterceptor error: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** Returns the view's exact screen-space rectangle matching MotionEvent.getRawX()/getRawY(). */
+    private static boolean getScreenRect(View view, Rect out) {
+        if (view == null) return false;
+        int w = view.getWidth();
+        int h = view.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        int[] loc = new int[2];
+        view.getLocationOnScreen(loc);
+        out.set(loc[0], loc[1], loc[0] + w, loc[1] + h);
+        return true;
+    }
+
+    /** Strict visibility check that ignores ghost/alpha=0/hidden ancestor views in YouTube's stack. */
+    private static boolean isActuallyVisible(View view) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) {
+            return false;
+        }
+        if (!view.isShown()) return false;
+        ViewParent parent = view.getParent();
+        while (parent instanceof View pv) {
+            if (pv.getVisibility() != View.VISIBLE || pv.getAlpha() <= 0.1f) return false;
+            parent = pv.getParent();
+        }
+        return true;
     }
 
     private static boolean isTopLeftLogoHit(Activity activity, float rawX, float rawY) {
@@ -190,42 +227,59 @@ public final class StremioExtension {
             int screenW = activity.getResources().getDisplayMetrics().widthPixels;
             int statusBarH = getStatusBarHeight(activity);
 
-            // Quick reject outside the top header strip & left 42% of the screen
-            if (rawY < statusBarH || rawY > statusBarH + Math.round(72 * density)) return false;
-            if (rawX < 0 || rawX > screenW * 0.42f) return false;
+            int minZoneY = Math.max(0, statusBarH - Math.round(8 * density));
+            int maxZoneY = statusBarH + Math.round(88 * density);
+
+            // Quick reject outside the top header strip & left 46% of the screen
+            if (rawY < minZoneY || rawY > maxZoneY) return false;
+            if (rawX < 0 || rawX > screenW * 0.46f) return false;
 
             View content = activity.findViewById(android.R.id.content);
             if (!(content instanceof ViewGroup root)) return false;
 
-            // Never intercept when a Back / Navigate Up / Close button sits at the top-left
-            if (hasVisibleTopLeftBackButton(root, screenW, statusBarH, density)) return false;
+            // Never intercept when a real visible clickable Back / Navigate Up / Collapse button is at top-left
+            if (hasVisibleTopLeftBackButton(root, screenW, statusBarH, density)) {
+                Log.d(TAG, "Logo tap ignored: visible top-left back/collapse button");
+                return false;
+            }
 
-            // 1. Exact hit against the discovered logo view (covers YouTube, Premium, or custom logo)
+            // 1. Exact screen-space hit against the discovered logo view (YouTube, Premium, or custom logo)
             View logo = findTopLeftLogoView(root);
-            if (logo != null && logo.isShown()) {
+            if (logo != null && isActuallyVisible(logo)) {
                 Rect rect = new Rect();
-                if (logo.getGlobalVisibleRect(rect) && rect.width() > 0 && rect.height() > 0) {
-                    int pad = Math.round(6 * density);
+                if (getScreenRect(logo, rect)) {
+                    int pad = Math.round(10 * density);
                     rect.inset(-pad, -pad);
                     if (rect.contains(Math.round(rawX), Math.round(rawY))) {
+                        Log.d(TAG, "Logo tap matched view rect=" + rect);
                         return true;
                     }
                 }
             }
 
-            // 2. Litho/Canvas header fallback: confirm the feed top bar (Search / Settings / Bell)
-            //    is actually visible on screen right now so video playback taps are never hijacked.
+            // 2. Litho/Canvas/custom-branding fallback: confirm the feed top bar is visible
+            //    (via known header descriptions/IDs OR top-right clickable action icons).
             HeaderBounds header = findVisibleHeaderBounds(root, screenW, statusBarH, density);
-            if (header == null) return false;
+            if (header == null) {
+                Log.d(TAG, "Logo tap ignored: header bounds not detected");
+                return false;
+            }
 
             float maxRight = header.searchLeft > 0
-                ? Math.min(header.searchLeft - Math.round(4 * density), screenW * 0.40f)
-                : screenW * 0.36f;
-            float minTop = Math.max(statusBarH, header.top - Math.round(6 * density));
-            float maxBottom = Math.min(statusBarH + Math.round(68 * density), header.bottom + Math.round(6 * density));
+                ? Math.min(header.searchLeft - Math.round(2 * density), screenW * 0.44f)
+                : screenW * 0.40f;
+            float minTop = Math.max(0, Math.min(statusBarH, header.top - Math.round(14 * density)));
+            float maxBottom = Math.min(
+                statusBarH + Math.round(92 * density),
+                Math.max(header.bottom + Math.round(16 * density), statusBarH + Math.round(72 * density))
+            );
 
-            return rawX >= 0 && rawX <= maxRight && rawY >= minTop && rawY <= maxBottom;
-        } catch (Throwable ignored) {
+            boolean hit = rawX >= 0 && rawX <= maxRight && rawY >= minTop && rawY <= maxBottom;
+            Log.d(TAG, "Logo tap fallback hit=" + hit + " raw=(" + Math.round(rawX) + "," + Math.round(rawY)
+                + ") box=[0.." + Math.round(maxRight) + ", " + Math.round(minTop) + ".." + Math.round(maxBottom) + "]");
+            return hit;
+        } catch (Throwable t) {
+            Log.d(TAG, "isTopLeftLogoHit error: " + t.getClass().getSimpleName());
             return false;
         }
     }
@@ -239,63 +293,90 @@ public final class StremioExtension {
 
     private static HeaderBounds findVisibleHeaderBounds(ViewGroup root, int screenW, int statusBarH, float density) {
         HeaderBounds hb = new HeaderBounds();
-        scanHeaderActions(root, screenW, statusBarH + Math.round(80 * density), hb);
+        int minY = Math.max(0, statusBarH - Math.round(8 * density));
+        int maxY = statusBarH + Math.round(92 * density);
+        scanHeaderActions(root, screenW, minY, maxY, density, hb);
         if (!hb.hasAction || hb.top == Integer.MAX_VALUE || hb.bottom <= hb.top) return null;
         return hb;
     }
 
-    private static void scanHeaderActions(View view, int screenW, int maxY, HeaderBounds hb) {
-        if (view == null || view.getVisibility() != View.VISIBLE) return;
+    private static void scanHeaderActions(View view, int screenW, int minY, int maxY, float density, HeaderBounds hb) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return;
+
         Rect r = new Rect();
-        if (view.getGlobalVisibleRect(r) && r.top > maxY) return;
+        boolean hasRect = getScreenRect(view, r);
+        if (hasRect && r.top > maxY) return;
 
-        String desc = view.getContentDescription() != null
-            ? view.getContentDescription().toString().toLowerCase() : "";
-        String entry = "";
-        int id = view.getId();
-        if (id != View.NO_ID) {
-            try {
-                entry = view.getResources().getResourceEntryName(id).toLowerCase();
-            } catch (Throwable ignored) {}
-        }
+        if (hasRect && r.bottom >= minY && r.bottom <= maxY) {
+            String desc = view.getContentDescription() != null
+                ? view.getContentDescription().toString().toLowerCase() : "";
+            String entry = "";
+            int id = view.getId();
+            if (id != View.NO_ID) {
+                try {
+                    entry = view.getResources().getResourceEntryName(id).toLowerCase();
+                } catch (Throwable ignored) {}
+            }
 
-        boolean isSearch = desc.contains("search") || entry.contains("search");
-        boolean isHeaderAction = isSearch
-            || desc.contains("notification") || entry.contains("notification")
-            || desc.contains("settings") || entry.contains("settings")
-            || desc.contains("cast") || entry.contains("media_route")
-            || desc.contains("account") || entry.contains("account");
+            boolean isSearch = desc.contains("search") || entry.contains("search");
+            boolean isNamedHeaderAction = isSearch
+                || desc.contains("notification") || entry.contains("notification")
+                || desc.contains("settings") || entry.contains("settings")
+                || desc.contains("gear") || entry.contains("gear")
+                || desc.contains("cast") || entry.contains("media_route")
+                || desc.contains("account") || entry.contains("account")
+                || desc.contains("create") || desc.contains("upload");
 
-        if (isHeaderAction && r.width() > 0 && r.height() > 0 && r.bottom <= maxY && r.right > screenW * 0.25f) {
-            hb.hasAction = true;
-            hb.top = Math.min(hb.top, r.top);
-            hb.bottom = Math.max(hb.bottom, r.bottom);
-            if (isSearch && (hb.searchLeft == 0 || r.left < hb.searchLeft)) {
-                hb.searchLeft = r.left;
+            int minIconPx = Math.round(18 * density);
+            int maxIconW = Math.round(76 * density);
+            boolean isTopRightClickableIcon = view.isClickable()
+                && r.left >= screenW * 0.50f
+                && r.width() >= minIconPx && r.width() <= maxIconW
+                && r.height() >= minIconPx && r.height() <= Math.round(64 * density);
+
+            if ((isNamedHeaderAction && r.right > screenW * 0.25f) || isTopRightClickableIcon) {
+                hb.hasAction = true;
+                hb.top = Math.min(hb.top, r.top);
+                hb.bottom = Math.max(hb.bottom, r.bottom);
+                if (isSearch && (hb.searchLeft == 0 || r.left < hb.searchLeft)) {
+                    hb.searchLeft = r.left;
+                }
             }
         }
 
         if (view instanceof ViewGroup vg) {
             for (int i = 0; i < vg.getChildCount(); i++) {
-                scanHeaderActions(vg.getChildAt(i), screenW, maxY, hb);
+                scanHeaderActions(vg.getChildAt(i), screenW, minY, maxY, density, hb);
             }
         }
     }
 
     private static boolean hasVisibleTopLeftBackButton(View view, int screenW, int statusBarH, float density) {
-        if (view == null || view.getVisibility() != View.VISIBLE) return false;
-        int maxY = statusBarH + Math.round(72 * density);
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return false;
+        int minY = Math.max(0, statusBarH - Math.round(12 * density));
+        int maxY = statusBarH + Math.round(88 * density);
         int maxX = Math.round(screenW * 0.18f);
-        Rect r = new Rect();
-        if (view.getGlobalVisibleRect(r) && r.top > maxY) return false;
+        int maxBtnW = Math.round(screenW * 0.22f);
+        int maxBtnH = Math.round(72 * density);
 
-        CharSequence cd = view.getContentDescription();
-        if (cd != null && r.width() > 0 && r.left < maxX && r.bottom <= maxY) {
-            String lower = cd.toString().toLowerCase();
-            if (lower.contains("navigate up") || lower.equals("back") || lower.equals("close")) {
-                return true;
+        Rect r = new Rect();
+        boolean hasRect = getScreenRect(view, r);
+        if (hasRect && r.top > maxY) return false;
+
+        if (hasRect && view.isClickable() && r.left >= 0 && r.left < maxX
+            && r.top >= minY && r.bottom <= maxY
+            && r.width() > 0 && r.width() <= maxBtnW && r.height() > 0 && r.height() <= maxBtnH) {
+            CharSequence cd = view.getContentDescription();
+            if (cd != null && isActuallyVisible(view)) {
+                String lower = cd.toString().toLowerCase();
+                if (lower.contains("navigate up") || lower.equals("back")
+                    || lower.contains("collapse") || lower.contains("minimize")
+                    || (view instanceof ImageView && lower.equals("close"))) {
+                    return true;
+                }
             }
         }
+
         if (view instanceof ViewGroup vg) {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 if (hasVisibleTopLeftBackButton(vg.getChildAt(i), screenW, statusBarH, density)) {
@@ -312,7 +393,8 @@ public final class StremioExtension {
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         float density = ctx.getResources().getDisplayMetrics().density;
         int statusBarH = getStatusBarHeight(ctx);
-        int maxY = statusBarH + Math.round(80 * density);
+        int minY = Math.max(0, statusBarH - Math.round(8 * density));
+        int maxY = statusBarH + Math.round(92 * density);
         int maxRight = Math.round(screenW * 0.48f);
 
         // 1. Known YouTube / Toolbar / Morphe custom branding resource IDs
@@ -320,26 +402,26 @@ public final class StremioExtension {
             int resId = ctx.getResources().getIdentifier(name, "id", pkgName);
             if (resId != 0) {
                 View found = root.findViewById(resId);
-                if (found != null && found.isShown() && isInsideTopLeftZone(found, maxRight, maxY)) {
+                if (found != null && isActuallyVisible(found) && isInsideTopLeftZone(found, maxRight, minY, maxY)) {
                     return found;
                 }
             }
         }
 
         // 2. ContentDescription match (covers YouTube / Premium / Music variants)
-        View byDesc = findLogoByDescription(root, maxRight, maxY);
+        View byDesc = findLogoByDescription(root, maxRight, minY, maxY);
         if (byDesc != null) return byDesc;
 
         // 3. Universal leftmost ImageView in the top-left header (handles ANY custom Morphe logo)
-        return findLeftmostTopImage(root, maxRight, maxY, Math.round(28 * density), Math.round(16 * density));
+        return findLeftmostTopImage(root, maxRight, minY, maxY, Math.round(18 * density), Math.round(14 * density));
     }
 
-    private static View findLogoByDescription(ViewGroup parent, int maxRight, int maxY) {
+    private static View findLogoByDescription(ViewGroup parent, int maxRight, int minY, int maxY) {
         for (int i = 0; i < parent.getChildCount(); i++) {
             View child = parent.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE) continue;
+            if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.1f) continue;
             CharSequence cd = child.getContentDescription();
-            if (cd != null && isInsideTopLeftZone(child, maxRight, maxY)) {
+            if (cd != null && isActuallyVisible(child) && isInsideTopLeftZone(child, maxRight, minY, maxY)) {
                 String lower = cd.toString().toLowerCase();
                 if (lower.contains("youtube") || lower.contains("premium")
                     || lower.contains("music") || lower.contains("brand")) {
@@ -347,43 +429,45 @@ public final class StremioExtension {
                 }
             }
             if (child instanceof ViewGroup nested) {
-                View hit = findLogoByDescription(nested, maxRight, maxY);
+                View hit = findLogoByDescription(nested, maxRight, minY, maxY);
                 if (hit != null) return hit;
             }
         }
         return null;
     }
 
-    private static View findLeftmostTopImage(View view, int maxRight, int maxY, int minW, int minH) {
-        if (view == null || view.getVisibility() != View.VISIBLE) return null;
-        if (view instanceof ImageView && isInsideTopLeftZone(view, maxRight, maxY)) {
+    private static View findLeftmostTopImage(View view, int maxRight, int minY, int maxY, int minW, int minH) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return null;
+        if (view instanceof ImageView && isActuallyVisible(view) && isInsideTopLeftZone(view, maxRight, minY, maxY)) {
             Rect r = new Rect();
-            if (view.getGlobalVisibleRect(r) && r.width() >= minW && r.height() >= minH && r.left < maxRight / 2) {
+            if (getScreenRect(view, r) && r.width() >= minW && r.height() >= minH && r.left < maxRight / 2) {
                 CharSequence cd = view.getContentDescription();
                 String lower = cd != null ? cd.toString().toLowerCase() : "";
                 if (!lower.contains("navigate up") && !lower.contains("back")
-                    && !lower.contains("close") && !lower.contains("search")) {
+                    && !lower.contains("close") && !lower.contains("search")
+                    && !lower.contains("collapse") && !lower.contains("minimize")) {
                     return view;
                 }
             }
         }
         if (view instanceof ViewGroup vg) {
             for (int i = 0; i < vg.getChildCount(); i++) {
-                View found = findLeftmostTopImage(vg.getChildAt(i), maxRight, maxY, minW, minH);
+                View found = findLeftmostTopImage(vg.getChildAt(i), maxRight, minY, maxY, minW, minH);
                 if (found != null) return found;
             }
         }
         return null;
     }
 
-    private static boolean isInsideTopLeftZone(View view, int maxRight, int maxY) {
+    private static boolean isInsideTopLeftZone(View view, int maxRight, int minY, int maxY) {
         Rect r = new Rect();
-        if (!view.getGlobalVisibleRect(r)) return false;
-        return r.width() > 0 && r.height() > 0 && r.top >= 0 && r.bottom <= maxY && r.right <= maxRight;
+        if (!getScreenRect(view, r)) return false;
+        return r.bottom >= minY && r.bottom <= maxY && r.left >= 0 && r.right <= maxRight;
     }
 
     private static int getStatusBarHeight(Context ctx) {
         int inset = 0;
+        float density = ctx.getResources().getDisplayMetrics().density;
         try {
             if (ctx instanceof Activity activity && activity.getWindow() != null) {
                 View decor = activity.getWindow().getDecorView();
@@ -401,12 +485,14 @@ public final class StremioExtension {
                 }
             }
         } catch (Throwable ignored) {}
-        if (inset > 0) return inset;
-        try {
-            int resId = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
-            if (resId > 0) return ctx.getResources().getDimensionPixelSize(resId);
-        } catch (Throwable ignored) {}
-        return 0;
+        if (inset <= 0) {
+            try {
+                int resId = ctx.getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (resId > 0) inset = ctx.getResources().getDimensionPixelSize(resId);
+            } catch (Throwable ignored) {}
+        }
+        int maxReasonable = Math.round(64 * density);
+        return Math.max(0, Math.min(inset, maxReasonable));
     }
 
     private static boolean isFullscreenHost(Activity activity) {
@@ -547,14 +633,14 @@ public final class StremioExtension {
                         downTime = event.getEventTime();
                         armed = isTopLeftLogoHit(activity, downX, downY);
                     } else if (action == MotionEvent.ACTION_MOVE && armed) {
-                        float slop = 12f * activity.getResources().getDisplayMetrics().density;
+                        float slop = 18f * activity.getResources().getDisplayMetrics().density;
                         if (Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > slop) {
                             armed = false;
                         }
                     } else if (action == MotionEvent.ACTION_UP && armed) {
                         armed = false;
                         long held = event.getEventTime() - downTime;
-                        if (held < 500L && isTopLeftLogoHit(activity, event.getRawX(), event.getRawY())) {
+                        if (held < 800L && isTopLeftLogoHit(activity, event.getRawX(), event.getRawY())) {
                             MotionEvent cancel = MotionEvent.obtain(event);
                             cancel.setAction(MotionEvent.ACTION_CANCEL);
                             delegate.dispatchTouchEvent(cancel);
@@ -566,8 +652,9 @@ public final class StremioExtension {
                         armed = false;
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
                 armed = false;
+                Log.d(TAG, "dispatchTouchEvent error: " + t.getClass().getSimpleName());
             }
             return delegate.dispatchTouchEvent(event);
         }
