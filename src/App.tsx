@@ -48,20 +48,8 @@ const PLACEMENT_OPTIONS: {
   {
     id: 'logo-slot',
     label: 'Top-left logo slot',
-    risk: 'Recommended',
-    note: 'Zero visual change — keeps YouTube, Premium, or any custom Morphe logo intact; tapping it opens Nuvio.',
-  },
-  {
-    id: 'top-bar',
-    label: 'Top action bar icon',
-    risk: 'Low conflict',
-    note: 'Adds a separate button beside Search. Leaves YouTube’s bottom navigation bar untouched.',
-  },
-  {
-    id: 'you-menu',
-    label: 'You menu entry',
-    risk: 'Safest fallback',
-    note: 'Places Nuvio inside the You/Library menu. Zero touch on top or bottom bars.',
+    risk: 'Verified integration',
+    note: 'Uses the YouTube Activity lifecycle hook and guarded logo-tap interceptor. Alternative menu fingerprints remain unavailable until verified.',
   },
 ];
 
