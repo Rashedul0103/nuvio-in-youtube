@@ -92,6 +92,9 @@ public final class StremioActivity extends Activity {
     private final Set<String> revealedAddonUrls = new HashSet<>();
     private final Map<String, String> addonTestStatus = new HashMap<>();
     private Runnable pendingSearchRunnable = null;
+    private int reloadGeneration = 0;
+    private int searchGeneration = 0;
+    private int discoverGeneration = 0;
 
     private LinearLayout bodyContainer;
     private TextView headerTitle;
@@ -278,6 +281,9 @@ public final class StremioActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        reloadGeneration++;
+        searchGeneration++;
+        discoverGeneration++;
         main.removeCallbacks(heroAutoAdvance);
         if (pendingSearchRunnable != null) {
             main.removeCallbacks(pendingSearchRunnable);
@@ -349,6 +355,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void reloadAddonsAndRender() {
+        final int requestId = ++reloadGeneration;
         main.removeCallbacks(heroAutoAdvance);
         bodyContainer.removeAllViews();
         bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
@@ -371,7 +378,7 @@ public final class StremioActivity extends Activity {
                 }
             }
             main.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || requestId != reloadGeneration) return;
                 addons.clear();
                 addons.addAll(loaded);
                 heroItems.clear();
@@ -382,6 +389,10 @@ public final class StremioActivity extends Activity {
     }
 
     private void switchTab(String tab) {
+        if (!"search".equals(tab)) {
+            searchGeneration++;
+            discoverGeneration++;
+        }
         activeTab = tab;
         if (!"library".equals(tab)) activeCollectionId = null;
         main.removeCallbacks(heroAutoAdvance);
@@ -883,6 +894,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void executeSearch(LinearLayout target, String query) {
+        final int requestId = ++searchGeneration;
         target.removeAllViews();
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -918,7 +930,8 @@ public final class StremioActivity extends Activity {
                 }
             }
             main.post(() -> {
-                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)) return;
+                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)
+                    || requestId != searchGeneration) return;
                 target.removeViews(1, Math.max(0, target.getChildCount() - 1));
                 if (found.isEmpty()) {
                     target.addView(label("No matches found across your addons.", 13, false, textSecondary));
@@ -1046,6 +1059,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void loadDiscoverGrid(LinearLayout gridSlot, CatalogRef ref) {
+        final int requestId = ++discoverGeneration;
         gridSlot.removeAllViews();
         gridSlot.addView(label("Loading " + ref.label + "...", 12, false, textSecondary));
         final String genre = "All".equals(discoverGenre) ? null : discoverGenre;
@@ -1068,7 +1082,8 @@ public final class StremioActivity extends Activity {
                 list.sort((a, b) -> Integer.compare(parseYear(b.optString("releaseInfo", "0")), parseYear(a.optString("releaseInfo", "0"))));
             }
             main.post(() -> {
-                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)) return;
+                if (isFinishing() || isDestroyed() || !"search".equals(activeTab)
+                    || requestId != discoverGeneration) return;
                 gridSlot.removeAllViews();
                 if (list.isEmpty()) {
                     gridSlot.addView(label("No titles found for this filter.", 13, false, textSecondary));
