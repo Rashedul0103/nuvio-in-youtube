@@ -339,7 +339,8 @@ public final class StremioClient {
     private static boolean isSafeRedirectTarget(URL target) {
         String protocol = target.getProtocol();
         if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) return false;
-        String host = target.getHost().toLowerCase(java.util.Locale.US);
+        if (target.getUserInfo() != null) return false;
+        String host = target.getHost().replace("[", "").replace("]", "").toLowerCase(java.util.Locale.US);
         if (host.equals("localhost") || host.endsWith(".localhost")
             || host.endsWith(".local") || host.endsWith(".internal")) return false;
         try {
