@@ -1684,28 +1684,78 @@ public final class PosterLoader {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean isSafeRedirectTarget(URL target) {
+        String protocol = target.getProtocol();
+        if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) return false;
+        String host = target.getHost().toLowerCase(java.util.Locale.US);
+        if (host.equals("localhost") || host.endsWith(".localhost")
+            || host.endsWith(".local") || host.endsWith(".internal")) return false;
+        try {
+            java.net.InetAddress[] addresses = java.net.InetAddress.getAllByName(host);
+            if (addresses.length == 0) return false;
+            for (java.net.InetAddress address : addresses) {
+                if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                    || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                    || address.isMulticastAddress()) return false;
+                byte[] b = address.getAddress();
+                if (b.length == 4) {
+                    int a = b[0] & 255, x = b[1] & 255, z = b[2] & 255;
+                    if (a == 0 || a == 10 || a == 127 || (a == 100 && x >= 64 && x <= 127)
+                        || (a == 169 && x == 254) || (a == 172 && x >= 16 && x <= 31)
+                        || (a == 192 && (x == 0 || x == 168))
+                        || (a == 198 && (x == 18 || x == 19 || (x == 51 && z == 100)))
+                        || (a == 203 && x == 0 && z == 113) || a >= 224) return false;
+                } else if (b.length == 16) {
+                    int first = ((b[0] & 255) << 8) | (b[1] & 255);
+                    if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                        || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff) return false;
+                } else return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static byte[] downloadBytes(String urlString) {
         HttpURLConnection conn = null;
+        String current = urlString;
         try {
-            conn = (HttpURLConnection) new URL(urlString).openConnection();
-            conn.setConnectTimeout(TIMEOUT_MS);
-            conn.setReadTimeout(TIMEOUT_MS);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
-            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
-
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream in = conn.getInputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                int total = 0;
-                while ((n = in.read(buf)) != -1) {
-                    total += n;
-                    if (total > 3 * 1024 * 1024) return null;
-                    out.write(buf, 0, n);
+            for (int hop = 0; hop <= 5; hop++) {
+                conn = (HttpURLConnection) new URL(current).openConnection();
+                conn.setConnectTimeout(TIMEOUT_MS);
+                conn.setReadTimeout(TIMEOUT_MS);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) return null;
+                    URL previous = new URL(current);
+                    URL redirected = new URL(previous, location);
+                    if ("https".equalsIgnoreCase(previous.getProtocol())
+                        && "http".equalsIgnoreCase(redirected.getProtocol())) return null;
+                    if (!isSafeRedirectTarget(redirected)) return null;
+                    conn.disconnect();
+                    conn = null;
+                    current = redirected.toString();
+                    continue;
                 }
+                if (code < 200 || code >= 300) return null;
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    while ((n = in.read(buf)) != -1) {
+                        total += n;
+                        if (total > 3 * 1024 * 1024) return null;
+                        out.write(buf, 0, n);
+                    }
+                }
+                return out.toByteArray();
             }
-            return out.toByteArray();
+            return null;
         } catch (Throwable ignored) {
             return null;
         } finally {
@@ -2120,7 +2170,12 @@ public final class StremioClient {
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.isEmpty()) return Result.fail("Invalid redirect from addon.");
-                    URL redirected = new URL(new URL(current), loc);
+                    URL previous = new URL(current);
+                    URL redirected = new URL(previous, loc);
+                    if ("https".equalsIgnoreCase(previous.getProtocol())
+                        && "http".equalsIgnoreCase(redirected.getProtocol())) {
+                        return Result.fail("Blocked HTTPS-to-HTTP addon redirect.");
+                    }
                     if (!isSafeRedirectTarget(redirected)) {
                         return Result.fail("Blocked redirect to a private or reserved network address.");
                     }
