@@ -45,7 +45,7 @@ jobs:
           gradle-version: '9.6.0'
 
       - name: Build Android Patch Bundle (.mpp)
-        run: gradle buildAndroid --no-daemon --stacktrace
+        run: gradle buildAndroid -PpatchVersion="1.0.${{ github.run_number }}" --no-daemon --stacktrace
 
       - name: Prepare release artifacts and checksums
         id: meta

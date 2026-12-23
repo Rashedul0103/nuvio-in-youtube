@@ -3,6 +3,7 @@ plugins {
 }
 
 group = "app.tubestream"
+version = (findProperty("patchVersion") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
 patches {
     about {
