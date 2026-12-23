@@ -61,17 +61,23 @@ public final class LibraryStore {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
     }
 
-    public synchronized boolean isSaved(String metaId) {
-        return getSavedMap().containsKey(metaId);
+    private static String savedKey(String metaId, String type) {
+        String safeType = type == null || type.trim().isEmpty() ? "movie" : type.trim();
+        return safeType + ":" + (metaId != null ? metaId : "");
+    }
+
+    public synchronized boolean isSaved(String metaId, String type) {
+        return getSavedMap().containsKey(savedKey(metaId, type));
     }
 
     public synchronized void toggleSaved(SavedItem item) {
         if (item == null || item.id == null) return;
         Map<String, SavedItem> map = getSavedMap();
-        if (map.containsKey(item.id)) map.remove(item.id);
+        String key = savedKey(item.id, item.type);
+        if (map.containsKey(key)) map.remove(key);
         else {
             item.savedAt = System.currentTimeMillis();
-            map.put(item.id, item);
+            map.put(key, item);
         }
         saveSavedMap(map);
     }
@@ -154,7 +160,7 @@ public final class LibraryStore {
                 s.year = o.optString("year", "");
                 s.rating = o.optString("rating", "");
                 s.savedAt = o.optLong("savedAt", 0L);
-                out.put(k, s);
+                out.put(savedKey(s.id, s.type), s);
             }
         } catch (Throwable ignored) {}
         return out;
