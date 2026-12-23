@@ -1004,8 +1004,8 @@ export function MobilePreview({
 
   const nextEpisode = findNextEpisode();
   const hasStreamAddon = enabledAddons.some((a) => addonSupportsResource(a.manifest, 'stream'));
-  const isSaved = activeMeta ? library.some((l) => l.id === activeMeta.id) : false;
-  const isHeroSaved = activeHero ? library.some((l) => l.id === activeHero.id) : false;
+  const isSaved = activeMeta ? library.some((l) => l.id === activeMeta.id && l.type === activeMeta.type) : false;
+  const isHeroSaved = activeHero ? library.some((l) => l.id === activeHero.id && l.type === activeHero.type) : false;
 
   const isNuvioFullHero =
     hostView === 'stremio' &&
