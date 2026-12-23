@@ -69,7 +69,9 @@ async function resolvePublicAddress(hostname: string): Promise<PublicAddress> {
   if (records.length === 0 || records.some(record => isPrivateIp(record.address))) {
     throw new Error('Host resolves to a private or reserved network address.');
   }
-  return { address: records[0].address, family: records[0].family as 4 | 6 };
+  // Prefer IPv4 when available for broader outbound-network compatibility.
+  const selected = records.find(record => record.family === 4) ?? records[0];
+  return { address: selected.address, family: selected.family as 4 | 6 };
 }
 async function fetchPinned(target: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
   const pinned = await resolvePublicAddress(target.hostname);
@@ -85,7 +87,8 @@ async function fetchPinned(target: URL, headers: Record<string, string>, signal:
     }) as NonNullable<RequestOptions['lookup']>;
     const request = transport.request({
       protocol: target.protocol, hostname, port: target.port || undefined,
-      path: `${target.pathname}${target.search}`, method: 'GET', headers, lookup,
+      path: `${target.pathname}${target.search}`, method: 'GET',
+      headers: { ...headers, 'Accept-Encoding': 'identity' }, lookup,
       servername: net.isIP(hostname) ? undefined : hostname,
     }, incoming => {
       const responseHeaders = new Headers();
@@ -99,12 +102,15 @@ async function fetchPinned(target: URL, headers: Record<string, string>, signal:
       resolve(new Response(body, { status, statusText: incoming.statusMessage, headers: responseHeaders }));
     });
     const abortRequest = () => request.destroy(new DOMException('The operation was aborted.', 'AbortError'));
-    if (signal.aborted) { abortRequest(); return; }
-    signal.addEventListener('abort', abortRequest, { once: true });
+    const removeAbortListener = () => signal.removeEventListener('abort', abortRequest);
     request.once('error', error => {
-      signal.removeEventListener('abort', abortRequest);
+      removeAbortListener();
       reject(error);
     });
+    request.once('close', removeAbortListener);
+    request.once('response', response => response.once('close', removeAbortListener));
+    if (signal.aborted) { abortRequest(); return; }
+    signal.addEventListener('abort', abortRequest, { once: true });
     request.end();
   });
 }
