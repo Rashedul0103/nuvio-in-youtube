@@ -247,6 +247,10 @@ export function MobilePreview({
   const [searchSubmitted, setSearchSubmitted] = useState(false);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const searchDebounceRef = useRef<number | null>(null);
+  const searchRequestIdRef = useRef(0);
+  const detailsRequestIdRef = useRef(0);
+  const streamsRequestIdRef = useRef(0);
+  const subtitlesRequestIdRef = useRef(0);
 
   // Addons install state
   const [manifestInput, setManifestInput] = useState('');
@@ -583,6 +587,7 @@ export function MobilePreview({
   const executeSearch = async (rawQuery: string, saveRecent = true) => {
     const q = rawQuery.trim();
     if (!q) return;
+    const requestId = ++searchRequestIdRef.current;
     if (saveRecent) {
       setRecentSearches((prev) => [q, ...prev.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8));
     }
@@ -630,6 +635,7 @@ export function MobilePreview({
       })
     );
 
+    if (requestId !== searchRequestIdRef.current) return;
     setSearchResults(combined);
     setSearchErrors(errs);
     setSearchLoading(false);
@@ -644,9 +650,17 @@ export function MobilePreview({
   // Search-as-you-type debounce (450ms) once user types at least 2 characters
   useEffect(() => {
     if (searchDebounceRef.current) window.clearTimeout(searchDebounceRef.current);
-    if (stremioTab !== 'search') return;
+    if (stremioTab !== 'search') {
+      searchRequestIdRef.current += 1;
+      setSearchLoading(false);
+      return;
+    }
     const trimmed = searchQuery.trim();
-    if (trimmed.length < 2) return;
+    if (trimmed.length < 2) {
+      searchRequestIdRef.current += 1;
+      setSearchLoading(false);
+      return;
+    }
     searchDebounceRef.current = window.setTimeout(() => {
       executeSearch(trimmed, false);
     }, 450);
@@ -657,6 +671,9 @@ export function MobilePreview({
   }, [searchQuery, stremioTab]);
 
   const openDetails = async (item: StremioMetaPreview, autoStreams = false) => {
+    const requestId = ++detailsRequestIdRef.current;
+    streamsRequestIdRef.current += 1;
+    subtitlesRequestIdRef.current += 1;
     setSelectedPreview(item);
     setMetaDetail(null);
     setMetaErrors([]);
@@ -664,6 +681,7 @@ export function MobilePreview({
     setMetaLoading(true);
 
     const { meta, errors } = await fetchMetaFromAddons(addons, item.type, item.id);
+    if (requestId !== detailsRequestIdRef.current) return;
     setMetaLoading(false);
     setMetaErrors(errors);
     if (meta) {
@@ -687,6 +705,8 @@ export function MobilePreview({
     season?: number,
     episode?: number
   ) => {
+    const requestId = ++streamsRequestIdRef.current;
+    subtitlesRequestIdRef.current += 1;
     setStreamSheetTarget({ videoId, label, season, episode });
     setStreams([]);
     setStreamFilter('all');
@@ -695,6 +715,7 @@ export function MobilePreview({
     setStreamsLoading(true);
 
     const result = await fetchStreamsFromAddons(addons, targetItem.type, videoId);
+    if (requestId !== streamsRequestIdRef.current) return;
     setStreams(result.streams);
     setSkippedTorrents(result.skippedNonHttpCount);
     setStreamErrors(result.addonErrors);
@@ -723,9 +744,11 @@ export function MobilePreview({
       episode: streamSheetTarget.episode,
       initialPos: saved?.positionSec ?? 0,
     });
+    const requestId = ++subtitlesRequestIdRef.current;
     setSubtitlesLoading(true);
     setAddonSubtitles([]);
     const subs = await fetchSubtitlesFromAddons(addons, selectedPreview.type, streamSheetTarget.videoId);
+    if (requestId !== subtitlesRequestIdRef.current) return;
     setAddonSubtitles(subs.tracks);
     setSubtitlesLoading(false);
   };
@@ -779,7 +802,7 @@ export function MobilePreview({
     a.href = url;
     a.download = 'tubestream-backup.json';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showNotice('Backup downloaded');
   };
 
@@ -941,6 +964,17 @@ export function MobilePreview({
       onLibraryChange([entry, ...library]);
     }
   };
+
+  useEffect(() => {
+    if (!selectedPreview) {
+      detailsRequestIdRef.current += 1;
+      streamsRequestIdRef.current += 1;
+      subtitlesRequestIdRef.current += 1;
+      setMetaLoading(false);
+      setStreamsLoading(false);
+      setSubtitlesLoading(false);
+    }
+  }, [selectedPreview]);
 
   const activeMeta = metaDetail ?? selectedPreview;
   const seasonList = useMemo(() => {
@@ -1533,6 +1567,8 @@ export function MobilePreview({
                         onChange={(e) => {
                           setSearchQuery(e.target.value);
                           if (!e.target.value.trim()) {
+                            searchRequestIdRef.current += 1;
+                            setSearchLoading(false);
                             setSearchSubmitted(false);
                             setSearchResults([]);
                             setSearchErrors([]);
