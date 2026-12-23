@@ -23,7 +23,7 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       label: 'Extension Java bytecode (dex)',
       kb: reuseHostPlayer ? 48 : 56,
       note: reuseHostPlayer
-        ? 'Full Nuvio-style UI + caching + backup + VideoView/external player fallback'
+        ? 'Full Nuvio-style UI + caching + backup + Android VideoView/external player fallback (no Media3)'
         : 'Full Nuvio-style UI + caching + SAF backup + Media3 player wrapper',
     },
     {
@@ -37,14 +37,14 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       label: 'Video player runtime',
       kb: reuseHostPlayer ? 0 : 4950,
       note: reuseHostPlayer
-        ? 'Reuses YouTube player + VideoView + external player handoff'
+        ? 'Uses Android VideoView + external player handoff; no YouTube player launcher is registered'
         : 'Bundles Media3 ExoPlayer + HLS + DataSource + UI (MKV, AC3, proxyHeaders, .srt/.vtt)',
     },
     {
       label: 'Icons & color resources',
       kb: config.reuseHostOverlay ? 0 : 18,
       note: config.reuseHostOverlay
-        ? 'Reuses YouTube drawables (CC, gear, back, play) & Morphe theme colors'
+        ? 'Reuses YouTube-provided icon assets and Morphe theme colors where available'
         : 'Bundles custom XML vector icon & color tokens',
     },
     {
@@ -688,8 +688,8 @@ Custom Morphe patch source built for \`MorpheApp/morphe-patches-template\` (**${
 
 ## Configuration
 - **Entry Placement:** ${placementLabel}
-- **Player Mode:** ${reuseHostPlayer ? 'Ultra-light fallback (YouTube host player + VideoView + external player handoff)' : 'Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)'}
-- **Overlay Buttons:** ${reuseHostOverlay ? 'Reuses YouTube CC, Settings gear, Back, Next, Fullscreen & ripples' : 'Custom fallback resources'}
+- **Player Mode:** ${reuseHostPlayer ? 'Android VideoView fallback (no Media3; codec and track support depend on the platform player)' : 'Media3 ExoPlayer (Recommended — MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt + external player handoff)'}
+- **Overlay Buttons:** ${reuseHostOverlay ? 'Reuses YouTube icon assets and theme drawables where available' : 'Custom fallback resources'}
 - **JSON Parser:** ${useOrgJson ? 'Android built-in org.json (0 KB)' : 'Gson (~285 KB)'}
 - **Target YouTube Version:** \`${ytVersion}\`
 - **Manifest Encryption:** \`${config.encryptManifestUrls ? 'Enabled (Android Keystore AES-256-GCM)' : 'Disabled (MODE_PRIVATE only)'}\`
