@@ -284,7 +284,6 @@ export default function App() {
                         playerMode: 'native-host-reuse',
                         reuseHostOverlay: true,
                         useAndroidOrgJson: true,
-                        skipOfficialVideoIdLookups: true,
                       }))
                     }
                     className={`p-4 rounded-xl border text-left space-y-1 transition-colors ${
@@ -298,7 +297,7 @@ export default function App() {
                       <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">~36 KB</span>
                     </div>
                     <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-snug">
-                      Uses Android’s built-in VideoView with external player handoff (VLC/MX/mpv) when YouTube’s player hook isn’t available.
+                      Uses Android’s built-in VideoView without Media3. External player handoff is available; codec and track support depends on Android’s platform player.
                     </p>
                   </button>
                 </div>
@@ -312,7 +311,7 @@ export default function App() {
                     <span>Direct HTTP & debrid only</span>
                   </div>
                   <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                    Follows the Stremio addon protocol while filtering out torrent/infoHash entries. In host-reuse mode, Stremio video IDs bypass SponsorBlock and RYD lookups automatically.
+                    Follows the Stremio addon protocol and filters torrent/infoHash entries. SponsorBlock and Return YouTube Dislike bypass integration is not currently wired into this patch.
                   </p>
                 </div>
 
