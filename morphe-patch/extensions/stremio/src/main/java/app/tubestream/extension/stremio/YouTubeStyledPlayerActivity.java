@@ -372,9 +372,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 .setBufferDurationsMs(
                     lowRamDevice ? 10_000 : 15_000,
                     lowRamDevice ? 25_000 : 40_000,
-                    1_500,
                     3_000
                 )
+                // Cap the allocator target below Media3's larger video default.
+                .setTargetBufferBytes((lowRamDevice ? 48 : 96) * 1024 * 1024)
                 .setBackBuffer(0, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
