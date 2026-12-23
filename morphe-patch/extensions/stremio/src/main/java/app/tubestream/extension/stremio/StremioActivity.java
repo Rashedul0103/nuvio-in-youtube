@@ -261,6 +261,12 @@ public final class StremioActivity extends Activity {
             return;
         }
         if ("search".equals(activeTab) && !lastSearchQuery.isEmpty()) {
+            searchGeneration++;
+            discoverGeneration++;
+            if (pendingSearchRunnable != null) {
+                main.removeCallbacks(pendingSearchRunnable);
+                pendingSearchRunnable = null;
+            }
             lastSearchQuery = "";
             renderActiveTab();
             return;
@@ -392,6 +398,10 @@ public final class StremioActivity extends Activity {
         if (!"search".equals(tab)) {
             searchGeneration++;
             discoverGeneration++;
+            if (pendingSearchRunnable != null) {
+                main.removeCallbacks(pendingSearchRunnable);
+                pendingSearchRunnable = null;
+            }
         }
         activeTab = tab;
         if (!"library".equals(tab)) activeCollectionId = null;
@@ -865,7 +875,12 @@ public final class StremioActivity extends Activity {
             @Override
             public void afterTextChanged(Editable s) {
                 if (suppressWatcher[0]) return;
-                if (pendingSearchRunnable != null) main.removeCallbacks(pendingSearchRunnable);
+                searchGeneration++;
+                discoverGeneration++;
+                if (pendingSearchRunnable != null) {
+                    main.removeCallbacks(pendingSearchRunnable);
+                    pendingSearchRunnable = null;
+                }
                 String q = s.toString().trim();
                 clearBtn.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
                 if (q.isEmpty()) {
@@ -874,7 +889,12 @@ public final class StremioActivity extends Activity {
                     renderDiscoverSection(contentSlot);
                     return;
                 }
-                if (q.length() < 2) return;
+                if (q.length() < 2) {
+                    lastSearchQuery = "";
+                    contentSlot.removeAllViews();
+                    contentSlot.addView(label("Type at least 2 characters to search.", 12, false, textSecondary));
+                    return;
+                }
                 pendingSearchRunnable = () -> {
                     if (!"search".equals(activeTab)) return;
                     lastSearchQuery = q;
