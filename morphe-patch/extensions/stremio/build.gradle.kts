@@ -1,7 +1,3 @@
-plugins {
-    id("com.android.library")
-}
-
 android {
     namespace = "app.tubestream.extension.stremio"
     compileSdk = 35

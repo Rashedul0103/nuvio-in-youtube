@@ -527,11 +527,7 @@ ${hostOverlayHooksKotlin}
       summary: reuseHostPlayer
         ? `Ultra-light Android extension (${sizeEst.formattedTotal} delta — zero Media3, zero Gson, zero Glide).`
         : 'Android extension library with Media3 ExoPlayer (MKV, HLS, proxyHeaders, multi-audio, .srt/.vtt).',
-      content: `plugins {
-    id("com.android.library")
-}
-
-android {
+      content: `android {
     namespace = "${pkg}.extension.stremio"
     compileSdk = 35
 
@@ -614,10 +610,10 @@ jobs:
           yes | "\${SDK_MANAGER}" --licenses > /dev/null || true
           "\${SDK_MANAGER}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.12
+      - name: Set up Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.12'
+          gradle-version: '9.6.0'
 
       - name: Build Android Patch Bundle (.mpp)
         run: gradle buildAndroid --no-daemon --stacktrace
