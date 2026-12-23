@@ -73,8 +73,32 @@ async function resolvePublicAddress(hostname: string): Promise<PublicAddress> {
   const selected = records.find(record => record.family === 4) ?? records[0];
   return { address: selected.address, family: selected.family as 4 | 6 };
 }
+async function resolvePublicAddressWithSignal(hostname: string, signal: AbortSignal): Promise<PublicAddress> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener('abort', abort);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    resolvePublicAddress(hostname).then(
+      value => {
+        signal.removeEventListener('abort', abort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', abort);
+        reject(error);
+      }
+    );
+  });
+}
+
 async function fetchPinned(target: URL, headers: Record<string, string>, signal: AbortSignal): Promise<Response> {
-  const pinned = await resolvePublicAddress(target.hostname);
+  const pinned = await resolvePublicAddressWithSignal(target.hostname, signal);
   const hostname = target.hostname.replace(/^\\[|\\]$/g, '');
   const transport = target.protocol === 'https:' ? https : http;
   return new Promise<Response>((resolve, reject) => {
