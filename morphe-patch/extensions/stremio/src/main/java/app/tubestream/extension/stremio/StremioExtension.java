@@ -55,8 +55,6 @@ public final class StremioExtension {
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<Activity> ATTACHED_ACTIVITIES =
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<Activity> WRAPPED_WINDOWS =
-        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static final String[] LOGO_ID_CANDIDATES = {
         "youtube_logo", "header_logo", "yt_toolbar_logo", "topbar_logo",
@@ -90,7 +88,10 @@ public final class StremioExtension {
             View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
             if (decor == null) return;
 
-            decor.post(() -> bindLogoInActivityRoot(activity));
+            decor.post(() -> {
+                installLogoTouchInterceptor(activity);
+                bindLogoInActivityRoot(activity);
+            });
             if (ATTACHED_ACTIVITIES.add(activity)) {
                 final WeakReference<Activity> ref = new WeakReference<>(activity);
                 decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
@@ -176,9 +177,7 @@ public final class StremioExtension {
             if (window == null) return;
             Window.Callback existing = window.getCallback();
             if (existing == null || existing instanceof LogoTapWindowCallback) return;
-            if (WRAPPED_WINDOWS.add(activity)) {
-                window.setCallback(new LogoTapWindowCallback(activity, existing));
-            }
+            window.setCallback(new LogoTapWindowCallback(activity, existing));
         } catch (Throwable ignored) {}
     }
 

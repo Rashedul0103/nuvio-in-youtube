@@ -1,6 +1,7 @@
 package app.tubestream.youtube.stremio
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.ApkFileType
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
@@ -141,18 +142,42 @@ val stremioIntegrationPatch = bytecodePatch(
                 m.implementation != null
         }
 
-        // Inject before the final return-void so YouTube has initialized its decor view & theme.
-        // Verified non-static instance method: p0 is guaranteed to be the Activity instance.
-        val instructions = targetMethod.implementation!!.instructions
-        val returnIndex = instructions.indexOfLast {
-            it.opcode.name.startsWith("RETURN")
-        }.takeIf { it >= 0 }
-            ?: throw PatchException("No return instruction found in $targetType->$methodName.")
+        // Verified non-static instance method returning V: p0 is the Activity instance.
+        // Use invoke-static/range so p0 works even when registerCount > 16 (p0 >= v16).
+        val hookInstruction =
+            "invoke-static/range {p0 .. p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostActivityResume(Landroid/app/Activity;)V"
 
-        targetMethod.addInstruction(
-            returnIndex,
-            "invoke-static {p0}, Lapp/tubestream/extension/stremio/StremioExtension;->onHostActivityResume(Landroid/app/Activity;)V"
-        )
+        if (methodName == "onResume" || methodName == "onPostCreate" || methodName == "onStart") {
+            // Inject at method entry where p0 is guaranteed to be `this` (never clobbered by R8)
+            // and runs regardless of early returns or branch labels.
+            targetMethod.addInstruction(0, hookInstruction)
+        } else {
+            // Fallback (onCreate): inject before every return instruction so super.onCreate runs first.
+            // Note: dexlib2's Opcode.name field is lowercase (e.g. "return-void"), not "RETURN_VOID".
+            val returnIndices = targetMethod.implementation!!.instructions
+                .toList()
+                .mapIndexedNotNull { index, instruction ->
+                    if (instruction.opcode.name.equals("return-void", ignoreCase = true) ||
+                        instruction.opcode.name.startsWith("return", ignoreCase = true)
+                    ) {
+                        index
+                    } else {
+                        null
+                    }
+                }
+                .asReversed()
+
+            if (returnIndices.isEmpty()) {
+                throw PatchException("No return instruction found in $targetType->$methodName.")
+            }
+
+            // Replace each return-void with the hook and append return-void so branch labels targeting
+            // the original return instruction execute our hook before returning.
+            for (returnIndex in returnIndices) {
+                targetMethod.replaceInstruction(returnIndex, hookInstruction)
+                targetMethod.addInstruction(returnIndex + 1, "return-void")
+            }
+        }
     }
 }
 
