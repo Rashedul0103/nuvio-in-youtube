@@ -398,6 +398,10 @@ public final class StremioClient {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.isEmpty()) return Result.fail("Invalid redirect from addon.");
                     URL redirected = new URL(new URL(current), loc);
+                    if ("https".equalsIgnoreCase(new URL(current).getProtocol())
+                        && "http".equalsIgnoreCase(redirected.getProtocol())) {
+                        return Result.fail("Blocked HTTPS-to-HTTP addon redirect.");
+                    }
                     if (!isSafeRedirectTarget(redirected)) {
                         return Result.fail("Blocked redirect to a private or reserved network address.");
                     }
