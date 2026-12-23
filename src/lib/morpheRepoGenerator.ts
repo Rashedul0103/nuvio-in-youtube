@@ -606,11 +606,11 @@ jobs:
           distribution: 'temurin'
 
       - name: Set up Android SDK (API 35)
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: 'true'
-          log-accepted-android-sdk-licenses: 'false'
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+        shell: bash
+        run: |
+          SDK_MANAGER="\${ANDROID_SDK_ROOT:-\${ANDROID_HOME}}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "\${SDK_MANAGER}" --licenses > /dev/null || true
+          "\${SDK_MANAGER}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle 8.12
         uses: gradle/actions/setup-gradle@v4
