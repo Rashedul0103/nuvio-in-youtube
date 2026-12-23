@@ -2069,6 +2069,37 @@ public final class StremioClient {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean isSafeRedirectTarget(URL target) {
+        String p = target.getProtocol();
+        if (!"http".equalsIgnoreCase(p) && !"https".equalsIgnoreCase(p)) return false;
+        String host = target.getHost().toLowerCase(java.util.Locale.US);
+        if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")
+            || host.endsWith(".internal")) return false;
+        try {
+            java.net.InetAddress[] addresses = java.net.InetAddress.getAllByName(host);
+            if (addresses.length == 0) return false;
+            for (java.net.InetAddress address : addresses) {
+                if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                    || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                    || address.isMulticastAddress()) return false;
+                byte[] b = address.getAddress();
+                if (b.length == 4) {
+                    int a = b[0] & 255, x = b[1] & 255, z = b[2] & 255;
+                    if (a == 0 || a == 10 || a == 127 || (a == 100 && x >= 64 && x <= 127)
+                        || (a == 169 && x == 254) || (a == 172 && x >= 16 && x <= 31)
+                        || (a == 192 && (x == 0 || x == 168))
+                        || (a == 198 && (x == 18 || x == 19 || (x == 51 && z == 100)))
+                        || (a == 203 && x == 0 && z == 113) || a >= 224) return false;
+                } else if (b.length == 16) {
+                    int first = ((b[0] & 255) << 8) | (b[1] & 255);
+                    if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                        || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff) return false;
+                } else return false;
+            }
+            return true;
+        } catch (Throwable ignored) { return false; }
+    }
+
     private Result<JSONObject> getJson(String targetUrl) {
         String current = targetUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -2089,7 +2120,11 @@ public final class StremioClient {
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.isEmpty()) return Result.fail("Invalid redirect from addon.");
-                    current = new URL(new URL(current), loc).toString();
+                    URL redirected = new URL(new URL(current), loc);
+                    if (!isSafeRedirectTarget(redirected)) {
+                        return Result.fail("Blocked redirect to a private or reserved network address.");
+                    }
+                    current = redirected.toString();
                     continue;
                 }
                 if (code < 200 || code >= 300) {
@@ -4721,7 +4756,6 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
     private boolean nextBannerDismissed = false;
     private int nextCountdownSec = 8;
     private int subtitleSizeIdx = 1;
-    private int subtitleDelayMs = 0;
 
     private float gestureStartY = 0f;
     private float gestureStartBrightness = 0.5f;
@@ -5141,7 +5175,6 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                 List<CharSequence> labels = new ArrayList<>();
                 labels.add("Off");
                 labels.add("Text size: " + SUB_SIZES[subtitleSizeIdx]);
-                labels.add("Sync delay: " + formatDelay(subtitleDelayMs));
                 for (StremioClient.SubtitleCandidate sc : found) labels.add(sc.lang + " · " + sc.addonName);
                 new AlertDialog.Builder(context)
                     .setTitle("Captions (Stremio Addons)")
@@ -5152,11 +5185,9 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                         } else if (idx == 1) {
                             subtitleSizeIdx = (subtitleSizeIdx + 1) % SUB_SIZES.length;
                             Toast.makeText(context, "Subtitle size: " + SUB_SIZES[subtitleSizeIdx], Toast.LENGTH_SHORT).show();
-                        } else if (idx == 2) {
-                            openSubtitleDelayDialog(context);
                         } else {
                             captionsActive = true;
-                            StremioClient.SubtitleCandidate sub = found.get(idx - 3);
+                            StremioClient.SubtitleCandidate sub = found.get(idx - 2);
                             try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activeMediaPlayer != null) {
                                     if (sub.url.toLowerCase().contains(".vtt")) {
@@ -5171,23 +5202,6 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                     .show();
             });
         });
-    }
-
-    private void openSubtitleDelayDialog(Context context) {
-        final int[] steps = {-2000, -1000, -500, 0, 500, 1000, 2000};
-        CharSequence[] items = new CharSequence[steps.length];
-        for (int i = 0; i < steps.length; i++) items[i] = formatDelay(steps[i]);
-        new AlertDialog.Builder(context)
-            .setTitle("Subtitle sync delay")
-            .setItems(items, (d, idx) -> {
-                subtitleDelayMs = steps[idx];
-                Toast.makeText(context, "Sync delay set to " + formatDelay(subtitleDelayMs) + " (use VLC/MX for live VideoView shift)", Toast.LENGTH_SHORT).show();
-            })
-            .show();
-    }
-
-    private String formatDelay(int ms) {
-        return String.format(Locale.US, "%+.1fs", ms / 1000f);
     }
 
     @Override
@@ -5434,7 +5448,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private boolean nextBannerDismissed = false;
     private int nextCountdownSec = 8;
     private int subtitleSizeIdx = 1;
-    private int subtitleDelayMs = 0;
 
     private float gestureStartY = 0f;
     private float gestureStartBrightness = 0.5f;
@@ -5942,7 +5955,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 List<CharSequence> labels = new ArrayList<>();
                 labels.add("Off");
                 labels.add("Text size: " + SUB_SIZES[subtitleSizeIdx]);
-                labels.add("Sync delay: " + formatDelay(subtitleDelayMs));
                 for (StremioClient.SubtitleCandidate sc : found) labels.add(sc.lang + " · " + sc.addonName);
                 new AlertDialog.Builder(this)
                     .setTitle("Captions")
@@ -5954,36 +5966,15 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                             Toast.makeText(this, "Subtitle size: " + SUB_SIZES[subtitleSizeIdx], Toast.LENGTH_SHORT).show();
                             return;
                         }
-                        if (idx == 2) {
-                            openSubtitleDelayDialog();
-                            return;
-                        }
                         long pos = player.getCurrentPosition();
                         captionsActive = idx != 0;
-                        loadMediaItem(streamUrl, idx == 0 ? null : found.get(idx - 3).url, pos);
+                        loadMediaItem(streamUrl, idx == 0 ? null : found.get(idx - 2).url, pos);
                         applySubtitleSize();
                         rebuildOverlayBar();
                     })
                     .show();
             });
         });
-    }
-
-    private void openSubtitleDelayDialog() {
-        final int[] steps = {-2000, -1000, -500, 0, 500, 1000, 2000};
-        CharSequence[] items = new CharSequence[steps.length];
-        for (int i = 0; i < steps.length; i++) items[i] = formatDelay(steps[i]);
-        new AlertDialog.Builder(this)
-            .setTitle("Subtitle sync delay")
-            .setItems(items, (d, idx) -> {
-                subtitleDelayMs = steps[idx];
-                Toast.makeText(this, "Sync delay set to " + formatDelay(subtitleDelayMs) + " (use VLC/MX for live offset shift)", Toast.LENGTH_SHORT).show();
-            })
-            .show();
-    }
-
-    private String formatDelay(int ms) {
-        return String.format(Locale.US, "%+.1fs", ms / 1000f);
     }
 
     private void launchNextEpisode() {
