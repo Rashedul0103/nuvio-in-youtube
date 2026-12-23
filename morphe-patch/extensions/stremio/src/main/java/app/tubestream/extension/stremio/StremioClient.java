@@ -418,7 +418,7 @@ public final class StremioClient {
                     String line;
                     int total = 0;
                     while ((line = reader.readLine()) != null) {
-                        total += line.length();
+                        total += line.getBytes(StandardCharsets.UTF_8).length + 1;
                         if (total > 5 * 1024 * 1024) return Result.fail("Addon response exceeded 5 MB limit.");
                         body.append(line);
                     }
