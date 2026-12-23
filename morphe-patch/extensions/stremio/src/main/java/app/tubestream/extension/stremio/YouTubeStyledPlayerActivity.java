@@ -925,6 +925,15 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         });
     }
 
+    private String formatMs(long ms) {
+        long sec = Math.max(0L, ms / 1000L);
+        long h = sec / 3600L;
+        long min = (sec % 3600L) / 60L;
+        long seconds = sec % 60L;
+        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, min, seconds);
+        return String.format(Locale.US, "%d:%02d", min, seconds);
+    }
+
     private void launchNextEpisode() {
         if (nextVideoId == null || nextVideoId.isEmpty()) return;
         final String targetId = nextVideoId;
