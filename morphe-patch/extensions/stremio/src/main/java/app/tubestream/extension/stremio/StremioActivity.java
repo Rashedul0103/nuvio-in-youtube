@@ -687,7 +687,7 @@ public final class StremioActivity extends Activity {
         watchBtn.setOnClickListener(v -> openDetailsDialog(id, type, title, poster));
         actions.addView(watchBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
 
-        boolean saved = libraryStore.isSaved(id);
+        boolean saved = libraryStore.isSaved(id, type);
         Button saveBtn = new Button(this);
         saveBtn.setText(saved ? "✓ Saved" : "+ Save");
         saveBtn.setAllCaps(false);
@@ -947,7 +947,8 @@ public final class StremioActivity extends Activity {
                     JSONObject m = metas.optJSONObject(i);
                     if (m == null) continue;
                     String id = m.optString("id", "");
-                    if (!id.isEmpty() && !seenIds.add(id)) continue;
+                    String identity = m.optString("type", "movie") + ":" + id;
+                    if (!id.isEmpty() && !seenIds.add(identity)) continue;
                     found.add(m);
                 }
             }
@@ -1828,11 +1829,11 @@ public final class StremioActivity extends Activity {
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setPadding(0, dp(12), 0, dp(8));
 
-        Button saveBtn = outlineButton(libraryStore.isSaved(metaId) ? "✓ Saved" : "+ Save");
+        Button saveBtn = outlineButton(libraryStore.isSaved(metaId, type) ? "✓ Saved" : "+ Save");
         saveBtn.setOnClickListener(v -> {
             LibraryStore.SavedItem si = makeSavedItem(metaId, type, title, poster, year, rating);
             libraryStore.toggleSaved(si);
-            saveBtn.setText(libraryStore.isSaved(metaId) ? "✓ Saved" : "+ Save");
+            saveBtn.setText(libraryStore.isSaved(metaId, type) ? "✓ Saved" : "+ Save");
             if ("library".equals(activeTab)) renderActiveTab();
         });
         btns.addView(saveBtn, marginRight(0, 6));
