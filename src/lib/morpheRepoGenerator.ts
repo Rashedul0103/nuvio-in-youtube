@@ -103,9 +103,7 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
       ? 'Top-Left Logo Tap (Recommended — zero visual change; keeps YouTube, Premium, or any custom Morphe logo intact)'
       : config.placement === 'top-bar'
       ? 'Top Action Bar Icon (Update-safe — leaves bottom navigation bar untouched)'
-      : config.placement === 'you-menu'
-      ? 'You Tab Entry (Safest update-safe fallback — zero bar modification)'
-      : 'Optional Bottom Navigation Slot (Higher conflict risk after YouTube/Morphe updates)';
+      : 'You Tab Entry (Safest update-safe fallback — zero bar modification)';
 
   const placementKotlinHook =
     config.placement === 'logo-slot'
@@ -120,16 +118,10 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
             0,
             "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachTopBarEntry(Ljava/lang/Object;)V"
         )`
-      : config.placement === 'you-menu'
-      ? `// Strategy: YOU-MENU (Safest update-safe fallback — zero modification to top or bottom bars)
+      : `// Strategy: YOU-MENU (Safest update-safe fallback — zero modification to top or bottom bars)
         YouMenuEntryFingerprint.methodOrNull?.addInstruction(
             0,
             "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachYouMenuEntry(Landroid/content/Context;)V"
-        )`
-      : `// Strategy: BOTTOM-SLOT (Higher clash risk — verify after updating official Hide/Reorder nav bar patches)
-        PivotBarAttachFingerprint.methodOrNull?.addInstruction(
-            0,
-            "invoke-static {p0}, L${pkgPath}/extension/stremio/StremioExtension;->attachPivotTabSafely(Landroid/view/ViewGroup;)V"
         )`;
 
   const hostOverlayHooksKotlin = reuseHostOverlay
@@ -171,16 +163,10 @@ export function generateMorpheRepoFiles(config: PatchConfig): GeneratedRepoFile[
     parameters("Landroid/view/Menu;")
     strings("menu_search", "menu_cast")
 }`
-      : config.placement === 'you-menu'
-      ? `internal val YouMenuEntryFingerprint = fingerprint {
+      : `internal val YouMenuEntryFingerprint = fingerprint {
     returns("V")
     parameters("Landroid/content/Context;")
     strings("library_tab", "history_setting")
-}`
-      : `internal val PivotBarAttachFingerprint = fingerprint {
-    returns("V")
-    parameters("Landroid/view/ViewGroup;")
-    strings("pivot_bar", "tab_home")
 }`;
 
   const overlayFingerprints = reuseHostOverlay
@@ -545,7 +531,7 @@ ${hostOverlayHooksKotlin}
 
 android {
     namespace = "${pkg}.extension.stremio"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         minSdk = 26 // Android 8.0+ (covers Vivo Android 12 / API 31)
@@ -619,11 +605,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Android SDK (API 34)
+      - name: Set up Android SDK (API 35)
         uses: android-actions/setup-android@v3
 
-      - name: Install Android platform 34 and build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Install Android platform 35 and build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle 8.12
         uses: gradle/actions/setup-gradle@v4

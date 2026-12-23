@@ -63,12 +63,6 @@ const PLACEMENT_OPTIONS: {
     risk: 'Safest fallback',
     note: 'Places Nuvio inside the You/Library menu. Zero touch on top or bottom bars.',
   },
-  {
-    id: 'bottom-slot',
-    label: 'Bottom tab slot',
-    risk: 'Higher clash risk',
-    note: 'Appends a tab after pivot bar creation. Test alongside Hide/Reorder patches.',
-  },
 ];
 
 export default function App() {
@@ -230,7 +224,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {PLACEMENT_OPTIONS.map((opt) => {
                     const active = patchConfig.placement === opt.id;
                     return (

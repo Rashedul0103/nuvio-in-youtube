@@ -457,18 +457,23 @@ import android.view.ViewGroup;
 import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Isolated entry point called by the Morphe bytecode hook inside YouTube.
  * Supports turning the top-left logo slot (YouTube, Premium, or any custom Morphe
  * branding) into a Nuvio/Stremio launcher with ZERO visual changes, using container/
- * position lookup + hierarchy listeners. Wrapped in Throwable guards so YouTube never crashes.
+ * position lookup + non-destructive layout listeners. Wrapped in Throwable guards so
+ * YouTube never crashes.
  */
 public final class StremioExtension {
     private static final String PREF_HOST = "tubestream_host_state";
     private static final String KEY_DARK_MODE = "youtube_dark_mode";
     private static final int MENU_ID_STREMIO = 0x5354524D; // "STRM"
-    private static final String TAG_TOOLBAR_WATCHED = "tubestream_toolbar_watched";
+    private static final Set<ViewGroup> WATCHED_TOOLBARS =
+        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final String[] LOGO_ID_CANDIDATES = {
         "youtube_logo", "header_logo", "yt_toolbar_logo", "topbar_logo",
         "toolbar_logo", "action_bar_logo", "logo"
@@ -488,21 +493,13 @@ public final class StremioExtension {
             Context ctx = toolbar.getContext();
             if (ctx != null) lastHostContext = new WeakReference<>(ctx.getApplicationContext());
 
-            if (!TAG_TOOLBAR_WATCHED.equals(toolbar.getTag(TAG_TOOLBAR_WATCHED.hashCode()))) {
-                toolbar.setTag(TAG_TOOLBAR_WATCHED.hashCode(), TAG_TOOLBAR_WATCHED);
-                toolbar.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
-                    @Override
-                    public void onChildViewAdded(View parent, View child) {
-                        toolbar.post(() -> bindTopLeftLogoSafely(toolbar));
-                    }
-                    @Override
-                    public void onChildViewRemoved(View parent, View child) {
-                        toolbar.post(() -> bindTopLeftLogoSafely(toolbar));
-                    }
-                });
+            // Use a WeakHashMap instead of View.setTag(hashCode()) and avoid overwriting
+            // YouTube's own OnHierarchyChangeListener.
+            if (WATCHED_TOOLBARS.add(toolbar)) {
                 toolbar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
                     if (r - l > 0) bindTopLeftLogoSafely(toolbar);
                 });
+                toolbar.getViewTreeObserver().addOnGlobalLayoutListener(() -> bindTopLeftLogoSafely(toolbar));
             }
 
             toolbar.post(() -> bindTopLeftLogoSafely(toolbar));
@@ -614,19 +611,6 @@ public final class StremioExtension {
         } catch (Throwable ignored) {}
     }
 
-    /** Optional strategy: attaches after YouTube creates its bottom pivot bar. */
-    public static void attachPivotTabSafely(ViewGroup pivotBar) {
-        try {
-            if (pivotBar == null || pivotBar.findViewWithTag("tubestream_pivot") != null) return;
-            lastHostContext = new WeakReference<>(pivotBar.getContext().getApplicationContext());
-            pivotBar.post(() -> {
-                try {
-                    pivotBar.setTag("tubestream_pivot_ready");
-                } catch (Throwable ignored) {}
-            });
-        } catch (Throwable ignored) {}
-    }
-
     /** Hooked into YouTube's native CC overlay button. Returns true to consume the tap for addon subtitles. */
     public static boolean onHostCaptionButtonClicked(View button) {
         return HostUiBridge.handleCaptionButtonClick(button);
@@ -699,7 +683,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
@@ -709,6 +695,7 @@ import java.util.concurrent.Executors;
 public final class AddonStore {
     private static final String PREF_NAME = "tubestream_addons_private";
     private static final String KEY_PAYLOAD = "manifest_urls_v1";
+    private static final String KEY_DISABLED = "disabled_urls_v1";
     private static final String KEYSTORE_ALIAS = "tubestream_stremio_master_key";
     private static final boolean ENCRYPT_ENABLED = ${encryptFlag};
     private static volatile AddonStore instance;
@@ -758,11 +745,35 @@ public final class AddonStore {
             list.add(normalized);
             save(list);
         }
+        setEnabled(normalized, true);
     }
 
     public synchronized void removeManifestUrl(String manifestUrl) {
         List<String> list = getManifestUrls();
         list.remove(manifestUrl);
+        save(list);
+        setEnabled(manifestUrl, true);
+    }
+
+    public synchronized boolean isEnabled(String manifestUrl) {
+        if (manifestUrl == null) return false;
+        Set<String> disabled = prefs.getStringSet(KEY_DISABLED, Collections.emptySet());
+        return !disabled.contains(manifestUrl);
+    }
+
+    public synchronized void setEnabled(String manifestUrl, boolean enabled) {
+        if (manifestUrl == null) return;
+        Set<String> disabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED, Collections.emptySet()));
+        if (enabled) disabled.remove(manifestUrl);
+        else disabled.add(manifestUrl);
+        prefs.edit().putStringSet(KEY_DISABLED, disabled).apply();
+    }
+
+    public synchronized void moveManifestUrl(int fromIndex, int toIndex) {
+        List<String> list = getManifestUrls();
+        if (fromIndex < 0 || fromIndex >= list.size() || toIndex < 0 || toIndex >= list.size() || fromIndex == toIndex) return;
+        String moved = list.remove(fromIndex);
+        list.add(toIndex, moved);
         save(list);
     }
 
@@ -771,10 +782,13 @@ public final class AddonStore {
         String trimmed = raw.trim().replaceFirst("^stremio://", "https://");
         if (trimmed.isEmpty()) return "";
         if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return "";
-        if (!trimmed.contains("/manifest.json")) {
-            trimmed = trimmed.replaceAll("/+$", "") + "/manifest.json";
+        int qIdx = trimmed.indexOf('?');
+        String pathPart = qIdx >= 0 ? trimmed.substring(0, qIdx) : trimmed;
+        String queryPart = qIdx >= 0 ? trimmed.substring(qIdx) : "";
+        if (!pathPart.endsWith("/manifest.json")) {
+            pathPart = pathPart.replaceAll("/+$", "") + "/manifest.json";
         }
-        return trimmed;
+        return pathPart + queryPart;
     }
 
     private void save(List<String> urls) {
@@ -855,7 +869,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 
 /**
@@ -864,6 +880,7 @@ import java.util.concurrent.Executors;
 public final class AddonStore {
     private static final String PREF_NAME = "tubestream_addons_private";
     private static final String KEY_PAYLOAD = "manifest_urls_v1";
+    private static final String KEY_DISABLED = "disabled_urls_v1";
     private static final String KEYSTORE_ALIAS = "tubestream_stremio_master_key";
     private static final boolean ENCRYPT_ENABLED = ${encryptFlag};
     private static volatile AddonStore instance;
@@ -910,11 +927,35 @@ public final class AddonStore {
             list.add(normalized);
             save(list);
         }
+        setEnabled(normalized, true);
     }
 
     public synchronized void removeManifestUrl(String manifestUrl) {
         List<String> list = getManifestUrls();
         list.remove(manifestUrl);
+        save(list);
+        setEnabled(manifestUrl, true);
+    }
+
+    public synchronized boolean isEnabled(String manifestUrl) {
+        if (manifestUrl == null) return false;
+        Set<String> disabled = prefs.getStringSet(KEY_DISABLED, Collections.emptySet());
+        return !disabled.contains(manifestUrl);
+    }
+
+    public synchronized void setEnabled(String manifestUrl, boolean enabled) {
+        if (manifestUrl == null) return;
+        Set<String> disabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED, Collections.emptySet()));
+        if (enabled) disabled.remove(manifestUrl);
+        else disabled.add(manifestUrl);
+        prefs.edit().putStringSet(KEY_DISABLED, disabled).apply();
+    }
+
+    public synchronized void moveManifestUrl(int fromIndex, int toIndex) {
+        List<String> list = getManifestUrls();
+        if (fromIndex < 0 || fromIndex >= list.size() || toIndex < 0 || toIndex >= list.size() || fromIndex == toIndex) return;
+        String moved = list.remove(fromIndex);
+        list.add(toIndex, moved);
         save(list);
     }
 
@@ -923,10 +964,13 @@ public final class AddonStore {
         String trimmed = raw.trim().replaceFirst("^stremio://", "https://");
         if (trimmed.isEmpty()) return "";
         if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return "";
-        if (!trimmed.contains("/manifest.json")) {
-            trimmed = trimmed.replaceAll("/+$", "") + "/manifest.json";
+        int qIdx = trimmed.indexOf('?');
+        String pathPart = qIdx >= 0 ? trimmed.substring(0, qIdx) : trimmed;
+        String queryPart = qIdx >= 0 ? trimmed.substring(qIdx) : "";
+        if (!pathPart.endsWith("/manifest.json")) {
+            pathPart = pathPart.replaceAll("/+$", "") + "/manifest.json";
         }
-        return trimmed;
+        return pathPart + queryPart;
     }
 
     private void save(List<String> urls) {
@@ -1086,6 +1130,23 @@ public final class LibraryStore {
         if (watched) set.add(videoId);
         else set.remove(videoId);
         prefs.edit().putStringSet(KEY_WATCHED, set).apply();
+    }
+
+    public synchronized void setManyWatched(List<String> videoIds, boolean watched) {
+        if (videoIds == null || videoIds.isEmpty()) return;
+        Set<String> set = new HashSet<>(prefs.getStringSet(KEY_WATCHED, new HashSet<>()));
+        for (String id : videoIds) {
+            if (id == null || id.isEmpty()) continue;
+            if (watched) set.add(id);
+            else set.remove(id);
+        }
+        prefs.edit().putStringSet(KEY_WATCHED, set).apply();
+    }
+
+    public synchronized void removeProgress(String videoId) {
+        if (videoId == null) return;
+        Map<String, ProgressItem> map = getProgressMap();
+        if (map.remove(videoId) != null) saveProgressMap(map);
     }
 
     public synchronized void saveProgress(ProgressItem item) {
@@ -1294,41 +1355,77 @@ public final class LibraryStore {
         prefs.edit().remove(KEY_WATCHED).apply();
     }
 
+    public synchronized List<String> getRecentSearches() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("recent_searches_json", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String q = arr.optString(i, "").trim();
+                if (!q.isEmpty()) out.add(q);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public synchronized void addRecentSearch(String query) {
+        if (query == null) return;
+        String q = query.trim();
+        if (q.isEmpty()) return;
+        List<String> list = getRecentSearches();
+        list.removeIf(item -> item.equalsIgnoreCase(q));
+        list.add(0, q);
+        if (list.size() > 8) list = list.subList(0, 8);
+        JSONArray arr = new JSONArray();
+        for (String item : list) arr.put(item);
+        prefs.edit().putString("recent_searches_json", arr.toString()).apply();
+    }
+
+    public synchronized void clearRecentSearches() {
+        prefs.edit().remove("recent_searches_json").apply();
+    }
+
     // ---- Layout & playback preferences (synced with web preview Settings) ----
     public synchronized int getShelfRows() { return Math.max(1, Math.min(4, prefs.getInt("pref_shelf_rows", 1))); }
     public synchronized void setShelfRows(int n) { prefs.edit().putInt("pref_shelf_rows", Math.max(1, Math.min(4, n))).apply(); }
-    public synchronized boolean getShowHeroRatings() { return prefs.getBoolean("pref_hero_ratings", true); }
-    public synchronized void setShowHeroRatings(boolean v) { prefs.edit().putBoolean("pref_hero_ratings", v).apply(); }
-    public synchronized boolean getHideReleaseDates() { return prefs.getBoolean("pref_hide_dates", false); }
-    public synchronized void setHideReleaseDates(boolean v) { prefs.edit().putBoolean("pref_hide_dates", v).apply(); }
+    public synchronized boolean getAutoRotateHero() { return prefs.getBoolean("pref_auto_rotate_hero", true); }
+    public synchronized void setAutoRotateHero(boolean v) { prefs.edit().putBoolean("pref_auto_rotate_hero", v).apply(); }
     public synchronized boolean getHideWatched() { return prefs.getBoolean("pref_hide_watched", false); }
     public synchronized void setHideWatched(boolean v) { prefs.edit().putBoolean("pref_hide_watched", v).apply(); }
-    public synchronized boolean getHeroTrailerAutoplay() { return prefs.getBoolean("pref_hero_trailer", false); }
-    public synchronized void setHeroTrailerAutoplay(boolean v) { prefs.edit().putBoolean("pref_hero_trailer", v).apply(); }
-    public synchronized boolean getHeroStartWithSound() { return prefs.getBoolean("pref_hero_sound", false); }
-    public synchronized void setHeroStartWithSound(boolean v) { prefs.edit().putBoolean("pref_hero_sound", v).apply(); }
     public synchronized boolean getCompactPosters() { return prefs.getBoolean("pref_compact_posters", false); }
     public synchronized void setCompactPosters(boolean v) { prefs.edit().putBoolean("pref_compact_posters", v).apply(); }
     public synchronized String getStreamSort() { return prefs.getString("pref_stream_sort", "quality"); }
     public synchronized void setStreamSort(String v) { prefs.edit().putString("pref_stream_sort", v != null ? v : "quality").apply(); }
+    public synchronized String getLibrarySort() { return prefs.getString("pref_library_sort", "recent"); }
+    public synchronized void setLibrarySort(String v) { prefs.edit().putString("pref_library_sort", v != null ? v : "recent").apply(); }
+    public synchronized int getDoubleTapSeekSec() {
+        int val = prefs.getInt("pref_double_tap_seek", 10);
+        return (val == 5 || val == 10 || val == 15 || val == 30) ? val : 10;
+    }
+    public synchronized void setDoubleTapSeekSec(int sec) {
+        int safe = (sec == 5 || sec == 10 || sec == 15 || sec == 30) ? sec : 10;
+        prefs.edit().putInt("pref_double_tap_seek", safe).apply();
+    }
     public synchronized boolean getAutoplayNext() { return prefs.getBoolean("pref_autoplay_next", true); }
     public synchronized void setAutoplayNext(boolean v) { prefs.edit().putBoolean("pref_autoplay_next", v).apply(); }
     public synchronized boolean getRememberProgress() { return prefs.getBoolean("pref_remember_progress", true); }
     public synchronized void setRememberProgress(boolean v) { prefs.edit().putBoolean("pref_remember_progress", v).apply(); }
+    public synchronized boolean getAutoExternalOnError() { return prefs.getBoolean("pref_auto_external_error", false); }
+    public synchronized void setAutoExternalOnError(boolean v) { prefs.edit().putBoolean("pref_auto_external_error", v).apply(); }
 
     public synchronized void resetSettings() {
         prefs.edit()
-            .remove("pref_shelf_rows").remove("pref_hero_ratings").remove("pref_hide_dates")
-            .remove("pref_hide_watched").remove("pref_hero_trailer").remove("pref_hero_sound")
-            .remove("pref_compact_posters").remove("pref_stream_sort")
-            .remove("pref_autoplay_next").remove("pref_remember_progress")
+            .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
+            .remove("pref_hide_watched").remove("pref_compact_posters")
+            .remove("pref_stream_sort").remove("pref_library_sort")
+            .remove("pref_double_tap_seek").remove("pref_autoplay_next")
+            .remove("pref_remember_progress").remove("pref_auto_external_error")
             .apply();
     }
 
     public synchronized String exportBackupJson(List<String> addonManifestUrls) {
         try {
             JSONObject root = new JSONObject();
-            root.put("version", 2);
+            root.put("version", 3);
             root.put("exportedAt", System.currentTimeMillis());
             JSONArray addonsArr = new JSONArray();
             if (addonManifestUrls != null) {
@@ -1346,15 +1443,15 @@ public final class LibraryStore {
 
             JSONObject settings = new JSONObject();
             settings.put("shelfRows", getShelfRows());
-            settings.put("showHeroRatings", getShowHeroRatings());
-            settings.put("hideReleaseDates", getHideReleaseDates());
+            settings.put("autoRotateHero", getAutoRotateHero());
             settings.put("hideWatched", getHideWatched());
-            settings.put("heroTrailerAutoplay", getHeroTrailerAutoplay());
-            settings.put("heroStartWithSound", getHeroStartWithSound());
             settings.put("compactPosters", getCompactPosters());
             settings.put("streamSort", getStreamSort());
+            settings.put("librarySort", getLibrarySort());
+            settings.put("doubleTapSeekSec", getDoubleTapSeekSec());
             settings.put("autoplayNext", getAutoplayNext());
             settings.put("rememberProgress", getRememberProgress());
+            settings.put("autoExternalOnError", getAutoExternalOnError());
             root.put("settings", settings);
             return root.toString(2);
         } catch (Throwable t) {
@@ -1384,15 +1481,15 @@ public final class LibraryStore {
             JSONObject settings = root.optJSONObject("settings");
             if (settings != null) {
                 setShelfRows(settings.optInt("shelfRows", 1));
-                setShowHeroRatings(settings.optBoolean("showHeroRatings", true));
-                setHideReleaseDates(settings.optBoolean("hideReleaseDates", false));
+                setAutoRotateHero(settings.optBoolean("autoRotateHero", true));
                 setHideWatched(settings.optBoolean("hideWatched", false));
-                setHeroTrailerAutoplay(settings.optBoolean("heroTrailerAutoplay", false));
-                setHeroStartWithSound(settings.optBoolean("heroStartWithSound", false));
                 setCompactPosters(settings.optBoolean("compactPosters", false));
                 setStreamSort(settings.optString("streamSort", "quality"));
+                setLibrarySort(settings.optString("librarySort", "recent"));
+                setDoubleTapSeekSec(settings.optInt("doubleTapSeekSec", 10));
                 setAutoplayNext(settings.optBoolean("autoplayNext", true));
                 setRememberProgress(settings.optBoolean("rememberProgress", true));
+                setAutoExternalOnError(settings.optBoolean("autoExternalOnError", false));
             }
 
             if (addonStore != null && root.has("addons")) {
@@ -1695,14 +1792,17 @@ public final class StremioClient {
     public static final class Result<T> {
         public final T data;
         public final String error;
+        public final boolean fromStaleCache;
 
-        private Result(T data, String error) {
+        private Result(T data, String error, boolean fromStaleCache) {
             this.data = data;
             this.error = error;
+            this.fromStaleCache = fromStaleCache;
         }
 
-        public static <T> Result<T> ok(T data) { return new Result<>(data, null); }
-        public static <T> Result<T> fail(String msg) { return new Result<>(null, msg); }
+        public static <T> Result<T> ok(T data) { return new Result<>(data, null, false); }
+        public static <T> Result<T> stale(T data) { return new Result<>(data, null, true); }
+        public static <T> Result<T> fail(String msg) { return new Result<>(null, msg, false); }
     }
 
     public static final class StreamCandidate {
@@ -1710,14 +1810,16 @@ public final class StremioClient {
         public final String title;
         public final String url;
         public final String quality;
+        public final String tags;
         public final long sizeBytes;
         public final String proxyHeadersJson;
 
-        public StreamCandidate(String addonName, String title, String url, String quality, long sizeBytes, String proxyHeadersJson) {
+        public StreamCandidate(String addonName, String title, String url, String quality, String tags, long sizeBytes, String proxyHeadersJson) {
             this.addonName = addonName;
             this.title = title;
             this.url = url;
             this.quality = quality;
+            this.tags = tags != null ? tags : "";
             this.sizeBytes = sizeBytes;
             this.proxyHeadersJson = proxyHeadersJson != null ? proxyHeadersJson : "";
         }
@@ -1753,6 +1855,12 @@ public final class StremioClient {
         return getJsonCached(normalized, TTL_MANIFEST_MS);
     }
 
+    public Result<JSONObject> testManifestConnection(String manifestUrl) {
+        String normalized = AddonStore.normalizeManifestUrl(manifestUrl);
+        if (normalized.isEmpty()) return Result.fail("Invalid manifest URL.");
+        return getJson(normalized);
+    }
+
     public Result<JSONObject> fetchCatalog(String baseUrl, String type, String catalogId, String genre, String search) {
         try {
             StringBuilder extra = new StringBuilder();
@@ -1763,10 +1871,12 @@ public final class StremioClient {
                 if (extra.length() > 0) extra.append("&");
                 extra.append("search=").append(URLEncoder.encode(search, "UTF-8"));
             }
+            String encodedType = URLEncoder.encode(type, "UTF-8");
+            String encodedCatalogId = URLEncoder.encode(catalogId, "UTF-8");
             String path = extra.length() > 0
-                ? String.format("/catalog/%s/%s/%s.json", type, catalogId, extra)
-                : String.format("/catalog/%s/%s.json", type, catalogId);
-            String url = stripManifest(baseUrl) + path;
+                ? String.format("/catalog/%s/%s/%s.json", encodedType, encodedCatalogId, extra)
+                : String.format("/catalog/%s/%s.json", encodedType, encodedCatalogId);
+            String url = buildResourceUrl(baseUrl, path);
             // Don't cache active search queries for long
             long ttl = (search != null && !search.isEmpty()) ? 0L : TTL_CATALOG_MS;
             return ttl > 0L ? getJsonCached(url, ttl) : getJson(url);
@@ -1777,8 +1887,9 @@ public final class StremioClient {
 
     public Result<JSONObject> fetchMeta(String baseUrl, String type, String id) {
         try {
+            String encodedType = URLEncoder.encode(type, "UTF-8");
             String encodedId = URLEncoder.encode(id, "UTF-8");
-            return getJsonCached(String.format("%s/meta/%s/%s.json", stripManifest(baseUrl), type, encodedId), TTL_META_MS);
+            return getJsonCached(buildResourceUrl(baseUrl, String.format("/meta/%s/%s.json", encodedType, encodedId)), TTL_META_MS);
         } catch (Throwable t) {
             return Result.fail("Details request failed.");
         }
@@ -1786,9 +1897,10 @@ public final class StremioClient {
 
     public Result<StreamBatch> fetchHttpStreams(String baseUrl, String addonName, String type, String videoId) {
         try {
+            String encodedType = URLEncoder.encode(type, "UTF-8");
             String encodedId = URLEncoder.encode(videoId, "UTF-8");
             // Never cache stream responses (debrid URLs often expire)
-            Result<JSONObject> res = getJson(String.format("%s/stream/%s/%s.json", stripManifest(baseUrl), type, encodedId));
+            Result<JSONObject> res = getJson(buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId)));
             if (res.error != null || res.data == null) return Result.fail(res.error);
 
             StreamBatch batch = new StreamBatch();
@@ -1811,7 +1923,6 @@ public final class StremioClient {
                     ? obj.optString("title", "Direct HTTP Stream")
                     : obj.optString("description", obj.optString("name", "Direct HTTP Stream"));
                 JSONObject hints = obj.optJSONObject("behaviorHints");
-                long size = hints != null ? hints.optLong("videoSize", 0L) : 0L;
                 String headersJson = "";
                 if (hints != null) {
                     JSONObject ph = hints.optJSONObject("proxyHeaders");
@@ -1819,11 +1930,15 @@ public final class StremioClient {
                         headersJson = ph.optJSONObject("request").toString();
                     }
                 }
+                String combinedMeta = title + " " + obj.optString("name", "") + " " + (hints != null ? hints.optString("filename", "") : "");
+                long size = hints != null ? hints.optLong("videoSize", 0L) : 0L;
+                if (size <= 0L) size = parseSizeBytesFromText(combinedMeta);
                 batch.httpStreams.add(new StreamCandidate(
                     addonName,
                     title.replace("\\n", " · "),
                     url,
-                    detectQuality(title + " " + obj.optString("name", "")),
+                    detectQuality(combinedMeta),
+                    detectMediaTags(combinedMeta),
                     size,
                     headersJson
                 ));
@@ -1836,8 +1951,9 @@ public final class StremioClient {
 
     public Result<List<SubtitleCandidate>> fetchSubtitles(String baseUrl, String addonName, String type, String videoId) {
         try {
+            String encodedType = URLEncoder.encode(type, "UTF-8");
             String encodedId = URLEncoder.encode(videoId, "UTF-8");
-            Result<JSONObject> res = getJson(String.format("%s/subtitles/%s/%s.json", stripManifest(baseUrl), type, encodedId));
+            Result<JSONObject> res = getJson(buildResourceUrl(baseUrl, String.format("/subtitles/%s/%s.json", encodedType, encodedId)));
             if (res.error != null || res.data == null) return Result.fail(res.error);
 
             List<SubtitleCandidate> out = new ArrayList<>();
@@ -1858,15 +1974,49 @@ public final class StremioClient {
     }
 
     public static boolean supportsResource(JSONObject manifest, String resourceName) {
+        return supportsResource(manifest, resourceName, null, null);
+    }
+
+    public static boolean supportsResource(JSONObject manifest, String resourceName, String type, String id) {
         if (manifest == null) return false;
         JSONArray resources = manifest.optJSONArray("resources");
         if (resources == null) return false;
+        JSONArray manifestTypes = manifest.optJSONArray("types");
         for (int i = 0; i < resources.length(); i++) {
             Object item = resources.opt(i);
-            if (item instanceof String && resourceName.equals(item)) return true;
-            if (item instanceof JSONObject && resourceName.equals(((JSONObject) item).optString("name", ""))) {
+            if (item instanceof String) {
+                if (!resourceName.equals(item)) continue;
+                if (type != null && !type.isEmpty() && manifestTypes != null && manifestTypes.length() > 0) {
+                    if (!jsonArrayContains(manifestTypes, type)) continue;
+                }
                 return true;
             }
+            if (item instanceof JSONObject) {
+                JSONObject obj = (JSONObject) item;
+                if (!resourceName.equals(obj.optString("name", ""))) continue;
+                JSONArray resTypes = obj.optJSONArray("types");
+                JSONArray effectiveTypes = (resTypes != null && resTypes.length() > 0) ? resTypes : manifestTypes;
+                if (type != null && !type.isEmpty() && effectiveTypes != null && effectiveTypes.length() > 0) {
+                    if (!jsonArrayContains(effectiveTypes, type)) continue;
+                }
+                JSONArray idPrefixes = obj.optJSONArray("idPrefixes");
+                if (id != null && !id.isEmpty() && idPrefixes != null && idPrefixes.length() > 0) {
+                    boolean matched = false;
+                    for (int p = 0; p < idPrefixes.length(); p++) {
+                        String prefix = idPrefixes.optString(p, "");
+                        if (!prefix.isEmpty() && id.startsWith(prefix)) { matched = true; break; }
+                    }
+                    if (!matched) continue;
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean jsonArrayContains(JSONArray arr, String target) {
+        for (int i = 0; i < arr.length(); i++) {
+            if (target.equals(arr.optString(i, ""))) return true;
         }
         return false;
     }
@@ -1883,7 +2033,7 @@ public final class StremioClient {
         } else if (fresh.data == null && f != null && f.exists()) {
             // Serve stale cache gracefully if addon is temporarily offline
             JSONObject stale = readCacheFile(f);
-            if (stale != null) return Result.ok(stale);
+            if (stale != null) return Result.stale(stale);
         }
         return fresh;
     }
@@ -1970,7 +2120,19 @@ public final class StremioClient {
     }
 
     public static String stripManifest(String url) {
-        return url.replaceFirst("/manifest\\\\.json(\\\\?.*)?$", "").replaceAll("/+$", "");
+        if (url == null) return "";
+        int qIdx = url.indexOf('?');
+        String pathPart = qIdx >= 0 ? url.substring(0, qIdx) : url;
+        return pathPart.replaceFirst("/manifest\\\\.json$", "").replaceAll("/+$", "");
+    }
+
+    public static String buildResourceUrl(String manifestOrBaseUrl, String resourcePath) {
+        if (manifestOrBaseUrl == null) return "";
+        int qIdx = manifestOrBaseUrl.indexOf('?');
+        String queryPart = qIdx >= 0 ? manifestOrBaseUrl.substring(qIdx) : "";
+        String base = stripManifest(manifestOrBaseUrl);
+        String cleanPath = resourcePath.startsWith("/") ? resourcePath : "/" + resourcePath;
+        return base + cleanPath + queryPart;
     }
 
     private static String detectQuality(String label) {
@@ -1980,6 +2142,43 @@ public final class StremioClient {
         if (lower.contains("720p")) return "720p";
         if (lower.contains("480p")) return "480p";
         return "Auto";
+    }
+
+    private static String detectMediaTags(String label) {
+        if (label == null || label.isEmpty()) return "";
+        String lower = label.toLowerCase();
+        List<String> tags = new ArrayList<>();
+        if (lower.contains("dolby vision") || lower.contains("dovi") || lower.matches(".*\\\\bdv\\\\b.*")) tags.add("DV");
+        if (lower.contains("hdr10+") || lower.contains("hdr10") || lower.matches(".*\\\\bhdr\\\\b.*")) tags.add("HDR");
+        if (lower.contains("atmos")) tags.add("Atmos");
+        else if (lower.contains("eac3") || lower.contains("e-ac-3") || lower.contains("ddp") || lower.contains("dd+")) tags.add("EAC3");
+        else if (lower.contains("dts")) tags.add("DTS");
+        else if (lower.contains("ac3") || lower.contains("ac-3")) tags.add("AC3");
+        if (lower.contains("hevc") || lower.contains("x265") || lower.contains("h265") || lower.contains("h.265")) tags.add("HEVC");
+        else if (lower.contains("av1")) tags.add("AV1");
+        if (lower.contains("10bit") || lower.contains("10-bit")) tags.add("10-bit");
+        if (tags.size() > 4) tags = tags.subList(0, 4);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tags.size(); i++) {
+            if (i > 0) sb.append(" · ");
+            sb.append(tags.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static long parseSizeBytesFromText(String text) {
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(GB|MB|GiB|MiB)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(text);
+            if (!m.find()) return 0L;
+            double v = Double.parseDouble(m.group(1));
+            String u = m.group(2).toUpperCase();
+            if (u.startsWith("G")) return (long) (v * 1024L * 1024L * 1024L);
+            return (long) (v * 1024L * 1024L);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 }
 `;
@@ -1996,8 +2195,10 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -2024,8 +2225,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -2063,24 +2266,29 @@ public final class StremioActivity extends Activity {
     private int heroIndex = 0;
 
     private String activeTab = "home";
-    private String homeTypeFilter = "all";
     private String discoverType = "all";
     private String discoverGenre = "All";
     private String discoverSort = "featured";
     private int discoverCatalogIdx = 0;
     private String lastSearchQuery = "";
     private String activeCollectionId = null;
+    private boolean showPublicAddons = false;
+    private boolean homeStaleBannerShown = false;
     private final Set<String> revealedAddonUrls = new HashSet<>();
+    private final Map<String, String> addonTestStatus = new HashMap<>();
+    private Runnable pendingSearchRunnable = null;
 
     private LinearLayout bodyContainer;
     private TextView headerTitle;
+    private Button headerRefreshBtn;
     private LinearLayout bottomNav;
     private FrameLayout heroSlot;
+    private LinearLayout homeBannerSlot;
 
     private final Runnable heroAutoAdvance = new Runnable() {
         @Override
         public void run() {
-            if ("home".equals(activeTab) && heroItems.size() > 1 && !libraryStore.getHeroTrailerAutoplay()) {
+            if ("home".equals(activeTab) && heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
                 heroIndex = (heroIndex + 1) % heroItems.size();
                 renderHeroCard();
                 main.postDelayed(this, 6500L);
@@ -2141,13 +2349,19 @@ public final class StremioActivity extends Activity {
         topBar.setPadding(dp(8), dp(8), dp(14), dp(8));
 
         View backBtn = HostUiBridge.createOverlayButton(
-            this, HostUiBridge.ICON_BACK, "←", "Back to YouTube", false, v -> finish()
+            this, HostUiBridge.ICON_BACK, "←", "Back", false, v -> onBackPressed()
         );
         topBar.addView(backBtn);
 
         headerTitle = label("TubeStream", 17, true, textPrimary);
         headerTitle.setPadding(dp(6), 0, 0, 0);
         topBar.addView(headerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        headerRefreshBtn = flatButton("↻ Refresh", textSecondary);
+        headerRefreshBtn.setTextSize(12f);
+        headerRefreshBtn.setPadding(dp(10), 0, dp(6), 0);
+        headerRefreshBtn.setOnClickListener(v -> reloadAddonsAndRender());
+        topBar.addView(headerRefreshBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
 
         root.addView(topBar);
         root.addView(divider());
@@ -2181,15 +2395,38 @@ public final class StremioActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (activeCollectionId != null) {
+            activeCollectionId = null;
+            renderActiveTab();
+            return;
+        }
+        if ("search".equals(activeTab) && !lastSearchQuery.isEmpty()) {
+            lastSearchQuery = "";
+            renderActiveTab();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         main.removeCallbacks(heroAutoAdvance);
+        if (pendingSearchRunnable != null) {
+            main.removeCallbacks(pendingSearchRunnable);
+            pendingSearchRunnable = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
         main.removeCallbacks(heroAutoAdvance);
+        if (pendingSearchRunnable != null) {
+            main.removeCallbacks(pendingSearchRunnable);
+            pendingSearchRunnable = null;
+        }
         executor.shutdownNow();
     }
 
@@ -2261,7 +2498,17 @@ public final class StremioActivity extends Activity {
             List<LoadedAddon> loaded = new ArrayList<>();
             for (String url : urls) {
                 StremioClient.Result<JSONObject> res = client.fetchManifest(url);
-                if (res.data != null) loaded.add(new LoadedAddon(url, res.data));
+                if (res.data != null) {
+                    loaded.add(new LoadedAddon(url, res.data));
+                } else {
+                    // Keep unreachable addons in the list so Settings indices stay 1:1 with AddonStore
+                    JSONObject placeholder = new JSONObject();
+                    try {
+                        placeholder.put("name", "Offline / unreachable addon");
+                        placeholder.put("catalogs", new JSONArray());
+                    } catch (Throwable ignored) {}
+                    loaded.add(new LoadedAddon(url, placeholder));
+                }
             }
             main.post(() -> {
                 addons.clear();
@@ -2322,6 +2569,9 @@ public final class StremioActivity extends Activity {
     private void renderActiveTab() {
         main.removeCallbacks(heroAutoAdvance);
         bodyContainer.removeAllViews();
+        if (headerRefreshBtn != null) {
+            headerRefreshBtn.setVisibility("home".equals(activeTab) ? View.VISIBLE : View.GONE);
+        }
         switch (activeTab) {
             case "search":
                 headerTitle.setText("Search");
@@ -2365,22 +2615,31 @@ public final class StremioActivity extends Activity {
             return;
         }
 
+        if (collectCatalogs("all").isEmpty()) {
+            LinearLayout disabledCard = settingsCard();
+            disabledCard.addView(label("No enabled catalog addons", 15, true, textPrimary));
+            TextView msg = label("Enable or add a Stremio catalog addon in Settings to populate Home.", 12, false, textSecondary);
+            msg.setPadding(0, dp(6), 0, dp(12));
+            disabledCard.addView(msg);
+            Button goSettings = primaryRoundedButton("Open Settings");
+            goSettings.setOnClickListener(v -> switchTab("settings"));
+            disabledCard.addView(goSettings, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+            bodyContainer.addView(disabledCard);
+            return;
+        }
+
+        // Offline / stale cache banner slot
+        homeStaleBannerShown = false;
+        homeBannerSlot = new LinearLayout(this);
+        homeBannerSlot.setOrientation(LinearLayout.VERTICAL);
+        bodyContainer.addView(homeBannerSlot);
+
         // Hero slot (populated when first catalog loads)
         heroSlot = new FrameLayout(this);
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         heroLp.setMargins(0, 0, 0, dp(10));
         bodyContainer.addView(heroSlot, heroLp);
         if (!heroItems.isEmpty()) renderHeroCard();
-
-        // Compact type selector
-        bodyContainer.addView(segmentedRow(
-            new String[][]{{"all", "All"}, {"movie", "Movies"}, {"series", "Series"}},
-            homeTypeFilter,
-            val -> {
-                homeTypeFilter = val;
-                renderActiveTab();
-            }
-        ));
 
         // Pinned Nuvio collections on Home (Continue Watching lives in Library top row)
         for (LibraryStore.CollectionItem col : libraryStore.getCollections()) {
@@ -2402,8 +2661,8 @@ public final class StremioActivity extends Activity {
             renderShelfItems(bodyContainer, colMetas, "movie");
         }
 
-        // Addon catalogs
-        List<CatalogRef> catalogs = collectCatalogs(homeTypeFilter);
+        // Addon catalogs (no duplicate All/Movies/Series filter bar — full filtering lives in Search → Discover)
+        List<CatalogRef> catalogs = collectCatalogs("all");
         boolean firstHeroSeeded = !heroItems.isEmpty();
         for (CatalogRef ref : catalogs) {
             final LinearLayout sectionSlot = new LinearLayout(this);
@@ -2411,35 +2670,79 @@ public final class StremioActivity extends Activity {
             bodyContainer.addView(sectionSlot);
             final boolean seedHero = !firstHeroSeeded;
             firstHeroSeeded = true;
+            loadHomeCatalogShelf(sectionSlot, ref, seedHero);
+        }
+    }
 
-            executor.execute(() -> {
-                StremioClient.Result<JSONObject> res = client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, null, null);
-                JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
-                if (metas == null || metas.length() == 0) return;
-
-                List<JSONObject> filtered = new ArrayList<>();
-                boolean hideWatched = libraryStore.getHideWatched();
-                for (int i = 0; i < metas.length(); i++) {
-                    JSONObject m = metas.optJSONObject(i);
-                    if (m == null) continue;
-                    String id = m.optString("id", "");
-                    if (hideWatched && !id.isEmpty() && libraryStore.isWatched(id)) continue;
-                    filtered.add(m);
-                }
-                if (filtered.isEmpty()) return;
-
+    private void loadHomeCatalogShelf(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero) {
+        sectionSlot.removeAllViews();
+        executor.execute(() -> {
+            StremioClient.Result<JSONObject> res = client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, null, null);
+            JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
+            if (res.error != null || metas == null) {
+                final String errMsg = res.error != null ? res.error : "Could not load catalog.";
                 main.post(() -> {
                     if (!"home".equals(activeTab)) return;
-                    if (seedHero && heroItems.isEmpty()) {
-                        int count = Math.min(filtered.size(), 5);
-                        for (int i = 0; i < count; i++) heroItems.add(filtered.get(i));
-                        renderHeroCard();
-                    }
-                    sectionSlot.addView(sectionHeader(ref.label));
-                    renderShelfItems(sectionSlot, filtered, ref.type);
+                    sectionSlot.removeAllViews();
+                    LinearLayout errRow = new LinearLayout(this);
+                    errRow.setOrientation(LinearLayout.HORIZONTAL);
+                    errRow.setGravity(Gravity.CENTER_VERTICAL);
+                    errRow.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
+                    errRow.setPadding(dp(12), dp(8), dp(8), dp(8));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.setMargins(0, dp(8), 0, 0);
+                    errRow.addView(label(ref.label + " · " + errMsg, 11, false, textSecondary),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    Button retry = flatButton("Retry", accentColor);
+                    retry.setTextSize(11f);
+                    retry.setOnClickListener(v -> loadHomeCatalogShelf(sectionSlot, ref, seedHero));
+                    errRow.addView(retry);
+                    sectionSlot.addView(errRow, lp);
                 });
+                return;
+            }
+            if (metas.length() == 0) return;
+
+            List<JSONObject> filtered = new ArrayList<>();
+            boolean hideWatched = libraryStore.getHideWatched();
+            for (int i = 0; i < metas.length(); i++) {
+                JSONObject m = metas.optJSONObject(i);
+                if (m == null) continue;
+                String id = m.optString("id", "");
+                if (hideWatched && !id.isEmpty() && libraryStore.isWatched(id)) continue;
+                filtered.add(m);
+            }
+            if (filtered.isEmpty()) return;
+
+            final boolean isStale = res.fromStaleCache;
+            main.post(() -> {
+                if (!"home".equals(activeTab)) return;
+                if (isStale && !homeStaleBannerShown && homeBannerSlot != null) {
+                    homeStaleBannerShown = true;
+                    LinearLayout banner = new LinearLayout(this);
+                    banner.setOrientation(LinearLayout.HORIZONTAL);
+                    banner.setGravity(Gravity.CENTER_VERTICAL);
+                    banner.setBackground(roundedBg(surfaceColor, 10, accentColor, 1));
+                    banner.setPadding(dp(12), dp(7), dp(8), dp(7));
+                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    blp.setMargins(0, 0, 0, dp(8));
+                    banner.addView(label("Offline · Showing cached catalogs", 11, false, textPrimary),
+                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    Button refreshNow = flatButton("Refresh", accentColor);
+                    refreshNow.setTextSize(11f);
+                    refreshNow.setOnClickListener(v -> reloadAddonsAndRender());
+                    banner.addView(refreshNow);
+                    homeBannerSlot.addView(banner, blp);
+                }
+                if (seedHero && heroItems.isEmpty()) {
+                    int count = Math.min(filtered.size(), 5);
+                    for (int i = 0; i < count; i++) heroItems.add(filtered.get(i));
+                    renderHeroCard();
+                }
+                sectionSlot.addView(sectionHeader(ref.label));
+                renderShelfItems(sectionSlot, filtered, ref.type);
             });
-        }
+        });
     }
 
     private void renderHeroCard() {
@@ -2486,8 +2789,8 @@ public final class StremioActivity extends Activity {
 
         StringBuilder metaLine = new StringBuilder();
         metaLine.append("series".equals(type) ? "Series" : "Movie");
-        if (!libraryStore.getHideReleaseDates() && !year.isEmpty()) metaLine.append(" · ").append(year);
-        if (libraryStore.getShowHeroRatings() && !rating.isEmpty()) metaLine.append(" · ★ ").append(rating);
+        if (!year.isEmpty()) metaLine.append(" · ").append(year);
+        if (!rating.isEmpty()) metaLine.append(" · ★ ").append(rating);
         TextView mView = label(metaLine.toString(), 11, false, Color.argb(220, 235, 235, 235));
         mView.setPadding(0, dp(3), 0, dp(10));
         overlay.addView(mView);
@@ -2547,7 +2850,7 @@ public final class StremioActivity extends Activity {
         card.setOnClickListener(v -> openDetailsDialog(id, type, title, poster));
         heroSlot.addView(card);
 
-        if (heroItems.size() > 1 && !libraryStore.getHeroTrailerAutoplay()) {
+        if (heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
             main.postDelayed(heroAutoAdvance, 6500L);
         }
     }
@@ -2601,33 +2904,119 @@ public final class StremioActivity extends Activity {
 
         bodyContainer.addView(searchBar);
 
+        LinearLayout recentSlot = new LinearLayout(this);
+        recentSlot.setOrientation(LinearLayout.VERTICAL);
+        bodyContainer.addView(recentSlot);
+
         LinearLayout contentSlot = new LinearLayout(this);
         contentSlot.setOrientation(LinearLayout.VERTICAL);
         bodyContainer.addView(contentSlot);
 
+        final boolean[] suppressWatcher = {false};
+        final Runnable renderRecents = () -> {
+            recentSlot.removeAllViews();
+            if (!lastSearchQuery.isEmpty()) return;
+            List<String> recents = libraryStore.getRecentSearches();
+            if (recents.isEmpty()) return;
+            LinearLayout rHead = new LinearLayout(this);
+            rHead.setOrientation(LinearLayout.HORIZONTAL);
+            rHead.setGravity(Gravity.CENTER_VERTICAL);
+            rHead.setPadding(0, dp(10), 0, dp(4));
+            rHead.addView(label("Recent searches", 12, true, textSecondary),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button clearRec = flatButton("Clear", textSecondary);
+            clearRec.setTextSize(11f);
+            clearRec.setOnClickListener(v -> {
+                libraryStore.clearRecentSearches();
+                recentSlot.removeAllViews();
+            });
+            rHead.addView(clearRec, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)));
+            recentSlot.addView(rHead);
+
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout chips = new LinearLayout(this);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            for (String term : recents) {
+                Button chip = outlineButton(term);
+                chip.setTextSize(11f);
+                chip.setOnClickListener(v -> {
+                    suppressWatcher[0] = true;
+                    input.setText(term);
+                    input.setSelection(term.length());
+                    suppressWatcher[0] = false;
+                    lastSearchQuery = term;
+                    libraryStore.addRecentSearch(term);
+                    clearBtn.setVisibility(View.VISIBLE);
+                    recentSlot.removeAllViews();
+                    executeSearch(contentSlot, term);
+                });
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                clp.setMargins(0, 0, dp(6), 0);
+                chips.addView(chip, clp);
+            }
+            hsv.addView(chips);
+            recentSlot.addView(hsv);
+        };
+
         clearBtn.setOnClickListener(v -> {
+            if (pendingSearchRunnable != null) main.removeCallbacks(pendingSearchRunnable);
+            suppressWatcher[0] = true;
             input.setText("");
+            suppressWatcher[0] = false;
             lastSearchQuery = "";
             clearBtn.setVisibility(View.GONE);
+            renderRecents.run();
             renderDiscoverSection(contentSlot);
         });
 
         goBtn.setOnClickListener(v -> {
+            if (pendingSearchRunnable != null) main.removeCallbacks(pendingSearchRunnable);
             String q = input.getText().toString().trim();
             if (q.isEmpty()) {
                 lastSearchQuery = "";
                 clearBtn.setVisibility(View.GONE);
+                renderRecents.run();
                 renderDiscoverSection(contentSlot);
                 return;
             }
             lastSearchQuery = q;
+            libraryStore.addRecentSearch(q);
             clearBtn.setVisibility(View.VISIBLE);
+            recentSlot.removeAllViews();
             executeSearch(contentSlot, q);
+        });
+
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (suppressWatcher[0]) return;
+                if (pendingSearchRunnable != null) main.removeCallbacks(pendingSearchRunnable);
+                String q = s.toString().trim();
+                clearBtn.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+                if (q.isEmpty()) {
+                    lastSearchQuery = "";
+                    renderRecents.run();
+                    renderDiscoverSection(contentSlot);
+                    return;
+                }
+                if (q.length() < 2) return;
+                pendingSearchRunnable = () -> {
+                    if (!"search".equals(activeTab)) return;
+                    lastSearchQuery = q;
+                    recentSlot.removeAllViews();
+                    executeSearch(contentSlot, q);
+                };
+                main.postDelayed(pendingSearchRunnable, 450L);
+            }
         });
 
         if (!lastSearchQuery.isEmpty()) {
             executeSearch(contentSlot, lastSearchQuery);
         } else {
+            renderRecents.run();
             renderDiscoverSection(contentSlot);
         }
     }
@@ -2654,7 +3043,7 @@ public final class StremioActivity extends Activity {
         executor.execute(() -> {
             List<JSONObject> found = new ArrayList<>();
             Set<String> seenIds = new HashSet<>();
-            for (CatalogRef ref : collectCatalogs("all")) {
+            for (CatalogRef ref : collectCatalogs("all", false)) {
                 StremioClient.Result<JSONObject> res =
                     client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, null, query);
                 JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
@@ -2688,9 +3077,23 @@ public final class StremioActivity extends Activity {
             return;
         }
 
-        // All / Movies / Series toggle
+        // Dynamic catalog type filter (All / Movies / Series + any custom addon types like Anime, TV)
+        List<String> extraTypes = new ArrayList<>();
+        for (CatalogRef cr : collectCatalogs("all", true)) {
+            if (!"movie".equals(cr.type) && !"series".equals(cr.type) && !extraTypes.contains(cr.type)) {
+                extraTypes.add(cr.type);
+            }
+        }
+        List<String[]> typeOpts = new ArrayList<>();
+        typeOpts.add(new String[]{"all", "All"});
+        typeOpts.add(new String[]{"movie", "Movies"});
+        typeOpts.add(new String[]{"series", "Series"});
+        for (String et : extraTypes) {
+            String cap = et.length() > 1 ? Character.toUpperCase(et.charAt(0)) + et.substring(1) : et.toUpperCase();
+            typeOpts.add(new String[]{et, cap});
+        }
         target.addView(segmentedRow(
-            new String[][]{{"all", "All"}, {"movie", "Movies"}, {"series", "Series"}},
+            typeOpts.toArray(new String[0][]),
             discoverType,
             val -> {
                 discoverType = val;
@@ -2840,7 +3243,21 @@ public final class StremioActivity extends Activity {
                     o.put("poster", p.poster);
                     o.put("releaseInfo", p.episodeLabel != null && !p.episodeLabel.isEmpty() ? p.episodeLabel : pct + "% watched");
                 } catch (Throwable ignored) {}
-                row.addView(posterCardFromMeta(o, p.type, false, Math.max(4, pct)));
+                FrameLayout cwCell = new FrameLayout(this);
+                View cwCard = posterCardFromMeta(o, p.type, false, Math.max(4, pct));
+                cwCell.addView(cwCard);
+                TextView dismissBtn = label("×", 13, true, Color.WHITE);
+                dismissBtn.setGravity(Gravity.CENTER);
+                dismissBtn.setBackground(roundedBg(Color.argb(200, 18, 18, 22), 12, 0, 0));
+                final String rmVideoId = p.videoId;
+                dismissBtn.setOnClickListener(v -> {
+                    libraryStore.removeProgress(rmVideoId);
+                    renderActiveTab();
+                });
+                FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.END);
+                dLp.setMargins(0, dp(4), dp(12), 0);
+                cwCell.addView(dismissBtn, dLp);
+                row.addView(cwCell);
             }
             hsv.addView(row);
             bodyContainer.addView(hsv);
@@ -2914,9 +3331,35 @@ public final class StremioActivity extends Activity {
             bodyContainer.addView(colHsv);
         }
 
-        // Saved Library 3-column grid
-        List<LibraryStore.SavedItem> saved = libraryStore.getSavedItems();
-        bodyContainer.addView(sectionHeader("Saved library (" + saved.size() + ")"));
+        // Saved Library 3-column grid with sort controls
+        List<LibraryStore.SavedItem> saved = new ArrayList<>(libraryStore.getSavedItems());
+        String libSort = libraryStore.getLibrarySort();
+        if ("title".equals(libSort)) {
+            saved.sort((a, b) -> (a.name != null ? a.name : "").compareToIgnoreCase(b.name != null ? b.name : ""));
+        } else if ("year".equals(libSort)) {
+            saved.sort((a, b) -> Integer.compare(parseYear(b.year != null ? b.year : "0"), parseYear(a.year != null ? a.year : "0")));
+        }
+
+        LinearLayout savedHeader = new LinearLayout(this);
+        savedHeader.setOrientation(LinearLayout.HORIZONTAL);
+        savedHeader.setGravity(Gravity.CENTER_VERTICAL);
+        savedHeader.setPadding(0, dp(14), 0, dp(7));
+        savedHeader.addView(label("Saved library (" + saved.size() + ")", 14, true, textPrimary),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bodyContainer.addView(savedHeader);
+
+        if (!saved.isEmpty()) {
+            bodyContainer.addView(segmentedRow(
+                new String[][]{{"recent", "Recent"}, {"title", "A–Z"}, {"year", "Year"}},
+                libSort,
+                val -> {
+                    libraryStore.setLibrarySort(val);
+                    renderActiveTab();
+                }
+            ));
+            bodyContainer.addView(spacer(8));
+        }
+
         if (saved.isEmpty()) {
             bodyContainer.addView(label("No saved titles yet. Tap + Save on any movie or series.", 13, false, textSecondary));
             return;
@@ -3096,16 +3539,10 @@ public final class StremioActivity extends Activity {
             }
         ));
         layoutCard.addView(spacer(6));
-        layoutCard.addView(toggleRow("Show hero ratings", "Display IMDb rating on hero banner",
-            libraryStore.getShowHeroRatings(), v -> { libraryStore.setShowHeroRatings(v); renderActiveTab(); }));
-        layoutCard.addView(toggleRow("Hide release dates", "Keep hero banners minimal",
-            libraryStore.getHideReleaseDates(), v -> { libraryStore.setHideReleaseDates(v); renderActiveTab(); }));
         layoutCard.addView(toggleRow("Hide watched titles", "Skip completed items on Home",
             libraryStore.getHideWatched(), v -> { libraryStore.setHideWatched(v); renderActiveTab(); }));
-        layoutCard.addView(toggleRow("Pause hero auto-slide", "Hold current hero spotlight item",
-            libraryStore.getHeroTrailerAutoplay(), v -> { libraryStore.setHeroTrailerAutoplay(v); renderActiveTab(); }));
-        layoutCard.addView(toggleRow("Start preview with sound", "Allow unmuted preview playback",
-            libraryStore.getHeroStartWithSound(), v -> { libraryStore.setHeroStartWithSound(v); renderActiveTab(); }));
+        layoutCard.addView(toggleRow("Auto-rotate hero", "Cycle featured titles automatically on Home",
+            libraryStore.getAutoRotateHero(), v -> { libraryStore.setAutoRotateHero(v); renderActiveTab(); }));
         bodyContainer.addView(layoutCard);
 
         // 3. Playback (speed & subtitles stay inside the player overlay)
@@ -3114,20 +3551,33 @@ public final class StremioActivity extends Activity {
         playCard.addView(label("Stream sorting", 13, true, textPrimary));
         playCard.addView(spacer(4));
         playCard.addView(segmentedRow(
-            new String[][]{{"quality", "Quality"}, {"size", "Size"}, {"addon", "Addon"}},
+            new String[][]{{"quality", "Quality"}, {"size", "Smallest"}, {"addon", "Addon"}},
             libraryStore.getStreamSort(),
             val -> {
                 libraryStore.setStreamSort(val);
                 renderActiveTab();
             }
         ));
+        playCard.addView(spacer(8));
+        playCard.addView(label("Double-tap seek step", 13, true, textPrimary));
+        playCard.addView(spacer(4));
+        playCard.addView(segmentedRow(
+            new String[][]{{"5", "5s"}, {"10", "10s"}, {"15", "15s"}, {"30", "30s"}},
+            String.valueOf(libraryStore.getDoubleTapSeekSec()),
+            val -> {
+                libraryStore.setDoubleTapSeekSec(Integer.parseInt(val));
+                renderActiveTab();
+            }
+        ));
         playCard.addView(spacer(6));
-        playCard.addView(toggleRow("Auto-play next episode", "Queue the next episode automatically",
+        playCard.addView(toggleRow("Auto-play next episode", "Show countdown banner before episode ends",
             libraryStore.getAutoplayNext(), v -> { libraryStore.setAutoplayNext(v); renderActiveTab(); }));
         playCard.addView(toggleRow("Remember watch progress", "Sync Continue Watching resume times",
             libraryStore.getRememberProgress(), v -> { libraryStore.setRememberProgress(v); renderActiveTab(); }));
+        playCard.addView(toggleRow("Auto-open external player on error", "Launch VLC / MX / mpv automatically if playback fails",
+            libraryStore.getAutoExternalOnError(), v -> { libraryStore.setAutoExternalOnError(v); renderActiveTab(); }));
         TextView note = label(
-            "Torrent/P2P streams are always skipped (direct HTTP/HTTPS only). Subtitles (CC) and playback speed live inside the video player overlay.",
+            "Subtitles (CC, size & sync delay), playback speed, screen lock, and swipe gestures live inside the video player overlay.",
             11, false, textSecondary
         );
         note.setPadding(0, dp(6), 0, 0);
@@ -3153,6 +3603,43 @@ public final class StremioActivity extends Activity {
         btnLp.setMargins(0, dp(8), 0, dp(6));
         addonCard.addView(addBtn, btnLp);
 
+        Button browsePublicBtn = outlineButton(showPublicAddons ? "Hide public addons" : "+ Browse public addons");
+        LinearLayout.LayoutParams pubLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+        pubLp.setMargins(0, 0, 0, dp(6));
+        browsePublicBtn.setOnClickListener(v -> {
+            showPublicAddons = !showPublicAddons;
+            renderActiveTab();
+        });
+        addonCard.addView(browsePublicBtn, pubLp);
+
+        if (showPublicAddons) {
+            String[][] publicCatalogs = {
+                {"Cinemeta (Catalogs & Metadata)", "https://v3-cinemeta.strem.io/manifest.json"},
+                {"OpenSubtitles v3 (Subtitles)", "https://opensubtitles-v3.strem.io/manifest.json"}
+            };
+            for (String[] pub : publicCatalogs) {
+                LinearLayout pRow = new LinearLayout(this);
+                pRow.setOrientation(LinearLayout.HORIZONTAL);
+                pRow.setGravity(Gravity.CENTER_VERTICAL);
+                pRow.setBackground(roundedBg(bgColor, 10, dividerColor, 1));
+                pRow.setPadding(dp(10), dp(7), dp(8), dp(7));
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pLp.setMargins(0, 0, 0, dp(6));
+                pRow.addView(label(pub[0], 12, false, textPrimary),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                boolean already = addonStore.getManifestUrls().contains(pub[1]);
+                Button pAdd = flatButton(already ? "Added" : "Add", already ? textSecondary : accentColor);
+                pAdd.setTextSize(11f);
+                pAdd.setEnabled(!already);
+                pAdd.setOnClickListener(v -> {
+                    addonStore.addManifestUrl(pub[1]);
+                    reloadAddonsAndRender();
+                });
+                pRow.addView(pAdd, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+                addonCard.addView(pRow, pLp);
+            }
+        }
+
         addonCard.addView(label(
             "Manifest links are encrypted with Android Keystore AES-256-GCM inside private app storage.",
             11, false, textSecondary
@@ -3176,39 +3663,120 @@ public final class StremioActivity extends Activity {
             });
         });
 
-        for (LoadedAddon addon : addons) {
+        for (int i = 0; i < addons.size(); i++) {
+            LoadedAddon addon = addons.get(i);
+            final int idx = i;
+            boolean enabled = addonStore.isEnabled(addon.manifestUrl);
             addonCard.addView(spacer(8));
             addonCard.addView(divider());
             addonCard.addView(spacer(8));
             boolean revealed = revealedAddonUrls.contains(addon.manifestUrl);
-            addonCard.addView(label(addon.name, 13, true, textPrimary));
+
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView aName = label(addon.name + (enabled ? "" : " (paused)"), 13, true, enabled ? textPrimary : textSecondary);
+            titleRow.addView(aName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button toggleEn = new Button(this);
+            toggleEn.setText(enabled ? "ON" : "OFF");
+            toggleEn.setAllCaps(false);
+            toggleEn.setTextSize(10f);
+            toggleEn.setTextColor(enabled ? Color.WHITE : textSecondary);
+            toggleEn.setPadding(dp(10), 0, dp(10), 0);
+            toggleEn.setBackground(roundedBg(enabled ? accentColor : bgColor, 10, enabled ? 0 : dividerColor, enabled ? 0 : 1));
+            toggleEn.setOnClickListener(v -> {
+                addonStore.setEnabled(addon.manifestUrl, !enabled);
+                heroItems.clear();
+                heroIndex = 0;
+                renderActiveTab();
+            });
+            titleRow.addView(toggleEn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(26)));
+            addonCard.addView(titleRow);
+
             addonCard.addView(label(
                 revealed ? addon.manifestUrl : AddonStore.redactForDisplay(addon.manifestUrl),
                 11, false, textSecondary
             ));
+
+            String status = addonTestStatus.get(addon.manifestUrl);
+            if (status != null && !status.isEmpty()) {
+                addonCard.addView(label(status, 10, false, status.startsWith("OK") ? Color.rgb(74, 222, 128) : accentColor));
+            }
+
+            HorizontalScrollView btnScroll = new HorizontalScrollView(this);
+            btnScroll.setHorizontalScrollBarEnabled(false);
             LinearLayout rowBtns = new LinearLayout(this);
             rowBtns.setOrientation(LinearLayout.HORIZONTAL);
-            Button toggleReveal = flatButton(revealed ? "Hide link" : "Reveal link", textSecondary);
+
+            Button upBtn = flatButton("↑", idx > 0 ? textPrimary : textSecondary);
+            upBtn.setTextSize(12f);
+            upBtn.setEnabled(idx > 0);
+            upBtn.setOnClickListener(v -> {
+                addonStore.moveManifestUrl(idx, idx - 1);
+                Collections.swap(addons, idx, idx - 1);
+                heroItems.clear();
+                heroIndex = 0;
+                renderActiveTab();
+            });
+            rowBtns.addView(upBtn, new LinearLayout.LayoutParams(dp(34), dp(32)));
+
+            Button dnBtn = flatButton("↓", idx < addons.size() - 1 ? textPrimary : textSecondary);
+            dnBtn.setTextSize(12f);
+            dnBtn.setEnabled(idx < addons.size() - 1);
+            dnBtn.setOnClickListener(v -> {
+                addonStore.moveManifestUrl(idx, idx + 1);
+                Collections.swap(addons, idx, idx + 1);
+                heroItems.clear();
+                heroIndex = 0;
+                renderActiveTab();
+            });
+            rowBtns.addView(dnBtn, new LinearLayout.LayoutParams(dp(34), dp(32)));
+
+            Button testBtn = flatButton("Test", textPrimary);
+            testBtn.setTextSize(11f);
+            testBtn.setOnClickListener(v -> {
+                addonTestStatus.put(addon.manifestUrl, "Testing...");
+                renderActiveTab();
+                final long startMs = System.currentTimeMillis();
+                executor.execute(() -> {
+                    StremioClient.Result<JSONObject> tRes = client.testManifestConnection(addon.manifestUrl);
+                    long elapsed = Math.max(1L, System.currentTimeMillis() - startMs);
+                    String msg = (tRes.error == null && tRes.data != null)
+                        ? "OK · " + elapsed + " ms"
+                        : "Failed · " + (tRes.error != null ? tRes.error : "Unreachable");
+                    main.post(() -> {
+                        addonTestStatus.put(addon.manifestUrl, msg);
+                        if ("settings".equals(activeTab)) renderActiveTab();
+                    });
+                });
+            });
+            rowBtns.addView(testBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+
+            Button toggleReveal = flatButton(revealed ? "Hide" : "Reveal", textSecondary);
             toggleReveal.setTextSize(11f);
             toggleReveal.setOnClickListener(v -> {
                 if (revealed) revealedAddonUrls.remove(addon.manifestUrl);
                 else revealedAddonUrls.add(addon.manifestUrl);
                 renderActiveTab();
             });
-            rowBtns.addView(toggleReveal);
+            rowBtns.addView(toggleReveal, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
 
             Button remove = flatButton("Remove", accentColor);
             remove.setTextSize(11f);
             remove.setOnClickListener(v -> {
                 addonStore.removeManifestUrl(addon.manifestUrl);
+                addonTestStatus.remove(addon.manifestUrl);
                 reloadAddonsAndRender();
             });
-            rowBtns.addView(remove);
-            addonCard.addView(rowBtns);
+            rowBtns.addView(remove, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
+
+            btnScroll.addView(rowBtns);
+            addonCard.addView(btnScroll);
         }
         bodyContainer.addView(addonCard);
 
-        // 5. Data & Storage (SAF JSON Export / Import + cache cleanup)
+        // 5. Data & Storage (SAF JSON Export / Import + cache cleanup with confirm dialogs)
         bodyContainer.addView(sectionHeader("Data & Storage"));
         LinearLayout dataCard = settingsCard();
 
@@ -3250,20 +3818,41 @@ public final class StremioActivity extends Activity {
             StremioClient.clearCache(this);
             Toast.makeText(this, "Cache cleared.", Toast.LENGTH_SHORT).show();
         }));
-        dataCard.addView(actionRow("Clear continue watching", "Removes resume timestamps", () -> {
-            libraryStore.clearContinueWatching();
-            Toast.makeText(this, "Continue watching cleared.", Toast.LENGTH_SHORT).show();
-        }));
-        dataCard.addView(actionRow("Clear watched history", "Watched items: " + libraryStore.getWatchedCount(), () -> {
-            libraryStore.clearWatched();
-            Toast.makeText(this, "Watched history cleared.", Toast.LENGTH_SHORT).show();
-            renderActiveTab();
-        }));
-        dataCard.addView(actionRow("Reset settings to defaults", "Keeps addons & saved library intact", () -> {
-            libraryStore.resetSettings();
-            Toast.makeText(this, "Settings reset.", Toast.LENGTH_SHORT).show();
-            renderActiveTab();
-        }));
+        dataCard.addView(actionRow("Clear continue watching", "Removes resume timestamps", () ->
+            new AlertDialog.Builder(this)
+                .setTitle("Clear continue watching?")
+                .setMessage("All saved resume timestamps will be removed. Saved library items stay intact.")
+                .setPositiveButton("Clear", (d, w) -> {
+                    libraryStore.clearContinueWatching();
+                    Toast.makeText(this, "Continue watching cleared.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show()
+        ));
+        dataCard.addView(actionRow("Clear watched history", "Watched items: " + libraryStore.getWatchedCount(), () ->
+            new AlertDialog.Builder(this)
+                .setTitle("Clear watched history?")
+                .setMessage("All watched checkmarks on movies and episodes will be reset.")
+                .setPositiveButton("Clear", (d, w) -> {
+                    libraryStore.clearWatched();
+                    Toast.makeText(this, "Watched history cleared.", Toast.LENGTH_SHORT).show();
+                    renderActiveTab();
+                })
+                .setNegativeButton("Cancel", null)
+                .show()
+        ));
+        dataCard.addView(actionRow("Reset settings to defaults", "Keeps addons & saved library intact", () ->
+            new AlertDialog.Builder(this)
+                .setTitle("Reset settings?")
+                .setMessage("Layout, playback, and gesture preferences will return to defaults. Your addons and library are kept.")
+                .setPositiveButton("Reset", (d, w) -> {
+                    libraryStore.resetSettings();
+                    Toast.makeText(this, "Settings reset.", Toast.LENGTH_SHORT).show();
+                    renderActiveTab();
+                })
+                .setNegativeButton("Cancel", null)
+                .show()
+        ));
         bodyContainer.addView(dataCard);
     }
 
@@ -3273,7 +3862,8 @@ public final class StremioActivity extends Activity {
         executor.execute(() -> {
             JSONObject meta = null;
             for (LoadedAddon addon : addons) {
-                if (!StremioClient.supportsResource(addon.manifest, "meta")) continue;
+                if (!addonStore.isEnabled(addon.manifestUrl)) continue;
+                if (!StremioClient.supportsResource(addon.manifest, "meta", type, metaId)) continue;
                 StremioClient.Result<JSONObject> res = client.fetchMeta(addon.manifestUrl, type, metaId);
                 if (res.data != null && res.data.optJSONObject("meta") != null) {
                     meta = res.data.optJSONObject("meta");
@@ -3429,6 +4019,28 @@ public final class StremioActivity extends Activity {
             }
 
             epList.removeAllViews();
+            List<String> seasonEpIds = new ArrayList<>();
+            boolean allSeasonWatched = true;
+            for (JSONObject ep : sorted) {
+                if (ep.optInt("season", 1) != selectedSeason[0]) continue;
+                String eid = ep.optString("id", "");
+                if (!eid.isEmpty()) {
+                    seasonEpIds.add(eid);
+                    if (!libraryStore.isWatched(eid)) allSeasonWatched = false;
+                }
+            }
+            if (!seasonEpIds.isEmpty()) {
+                final boolean markTarget = !allSeasonWatched;
+                Button bulkBtn = outlineButton(allSeasonWatched ? "Unmark season watched" : "Mark season watched");
+                bulkBtn.setTextSize(11f);
+                bulkBtn.setOnClickListener(v -> {
+                    libraryStore.setManyWatched(seasonEpIds, markTarget);
+                    renderSeasonRef[0].run();
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+                blp.setMargins(0, 0, 0, dp(6));
+                epList.addView(bulkBtn, blp);
+            }
             for (int i = 0; i < sorted.size(); i++) {
                 JSONObject ep = sorted.get(i);
                 if (ep.optInt("season", 1) != selectedSeason[0]) continue;
@@ -3520,7 +4132,8 @@ public final class StremioActivity extends Activity {
             int skippedTorrents = 0;
 
             for (LoadedAddon addon : addons) {
-                if (!StremioClient.supportsResource(addon.manifest, "stream")) continue;
+                if (!addonStore.isEnabled(addon.manifestUrl)) continue;
+                if (!StremioClient.supportsResource(addon.manifest, "stream", type, videoId)) continue;
                 StremioClient.Result<StremioClient.StreamBatch> res =
                     client.fetchHttpStreams(addon.manifestUrl, addon.name, type, videoId);
                 if (res.error != null) errors.add(addon.name + ": " + res.error);
@@ -3530,10 +4143,13 @@ public final class StremioActivity extends Activity {
                 }
             }
 
-            // Sort streams according to user's Settings preference
+            // Sort streams according to user's Settings preference (size = smallest-first)
             String sortMode = libraryStore.getStreamSort();
             if ("size".equals(sortMode)) {
-                allStreams.sort((a, b) -> Long.compare(b.sizeBytes, a.sizeBytes));
+                allStreams.sort((a, b) -> Long.compare(
+                    a.sizeBytes <= 0 ? Long.MAX_VALUE : a.sizeBytes,
+                    b.sizeBytes <= 0 ? Long.MAX_VALUE : b.sizeBytes
+                ));
             } else if ("addon".equals(sortMode)) {
                 allStreams.sort(Comparator.comparing(s -> s.addonName.toLowerCase()));
             } else {
@@ -3554,55 +4170,155 @@ public final class StremioActivity extends Activity {
                     return;
                 }
 
-                CharSequence[] items = new CharSequence[allStreams.size()];
-                for (int i = 0; i < allStreams.size(); i++) {
-                    StremioClient.StreamCandidate sc = allStreams.get(i);
-                    String sz = sc.formattedSize();
-                    items[i] = "[" + sc.quality + "] " + sc.addonName + (sz.isEmpty() ? "" : " · " + sz) + "\\n" + sc.title;
+                List<String> filterChips = new ArrayList<>();
+                filterChips.add("All");
+                for (String q : new String[]{"4K", "1080p", "720p"}) {
+                    for (StremioClient.StreamCandidate sc : allStreams) {
+                        if (q.equals(sc.quality)) { filterChips.add(q); break; }
+                    }
+                }
+                Set<String> seenAddons = new HashSet<>();
+                for (StremioClient.StreamCandidate sc : allStreams) {
+                    if (seenAddons.add(sc.addonName) && seenAddons.size() <= 4) {
+                        filterChips.add(sc.addonName);
+                    }
                 }
 
-                new AlertDialog.Builder(this)
+                final String[] activeFilter = {"All"};
+                LinearLayout container = new LinearLayout(this);
+                container.setOrientation(LinearLayout.VERTICAL);
+                container.setBackgroundColor(bgColor);
+                container.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+                HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+                chipScroll.setHorizontalScrollBarEnabled(false);
+                LinearLayout chipRow = new LinearLayout(this);
+                chipRow.setOrientation(LinearLayout.HORIZONTAL);
+                chipScroll.addView(chipRow);
+                container.addView(chipScroll);
+
+                ScrollView listScroll = new ScrollView(this);
+                LinearLayout listWrap = new LinearLayout(this);
+                listWrap.setOrientation(LinearLayout.VERTICAL);
+                listWrap.setPadding(0, dp(8), 0, 0);
+                listScroll.addView(listWrap);
+                container.addView(listScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+
+                AlertDialog picker = new AlertDialog.Builder(this)
                     .setTitle("Choose HTTP stream" + (skippedFinal > 0 ? " (" + skippedFinal + " P2P skipped)" : ""))
-                    .setItems(items, (d, idx) -> {
-                        StremioClient.StreamCandidate chosen = allStreams.get(idx);
-                        Intent intent = new Intent(this, YouTubeStyledPlayerActivity.class);
-                        intent.putExtra("stream_url", chosen.url);
-                        if (!chosen.proxyHeadersJson.isEmpty()) {
-                            intent.putExtra("proxy_headers", chosen.proxyHeadersJson);
-                        }
-                        intent.putExtra("meta_id", metaId);
-                        intent.putExtra("media_type", type);
-                        intent.putExtra("video_id", videoId);
-                        intent.putExtra("title", title);
-                        intent.putExtra("poster", poster);
-                        if (episodeLabel != null) intent.putExtra("episode_label", episodeLabel);
-                        if (nextVideoId != null) intent.putExtra("next_video_id", nextVideoId);
-                        startActivity(intent);
-                    })
+                    .setView(container)
                     .setNegativeButton("Cancel", null)
-                    .show();
+                    .create();
+
+                final Runnable[] renderStreamsRef = new Runnable[1];
+                renderStreamsRef[0] = () -> {
+                    chipRow.removeAllViews();
+                    for (String f : filterChips) {
+                        boolean active = f.equals(activeFilter[0]);
+                        Button cb = new Button(this);
+                        cb.setText(f);
+                        cb.setAllCaps(false);
+                        cb.setTextSize(11f);
+                        cb.setTextColor(active ? Color.WHITE : textPrimary);
+                        cb.setPadding(dp(10), 0, dp(10), 0);
+                        cb.setBackground(roundedBg(active ? accentColor : surfaceColor, 10, active ? 0 : dividerColor, active ? 0 : 1));
+                        cb.setOnClickListener(v -> {
+                            activeFilter[0] = f;
+                            renderStreamsRef[0].run();
+                        });
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+                        lp.setMargins(0, 0, dp(6), 0);
+                        chipRow.addView(cb, lp);
+                    }
+
+                    listWrap.removeAllViews();
+                    int shown = 0;
+                    for (StremioClient.StreamCandidate sc : allStreams) {
+                        String flt = activeFilter[0];
+                        if (!"All".equals(flt) && !flt.equals(sc.quality) && !flt.equals(sc.addonName)) continue;
+                        shown++;
+                        LinearLayout card = new LinearLayout(this);
+                        card.setOrientation(LinearLayout.VERTICAL);
+                        card.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
+                        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+                        HostUiBridge.applyHostRipple(card);
+
+                        String sz = sc.formattedSize();
+                        String head = "[" + sc.quality + "] " + sc.addonName
+                            + (sc.tags.isEmpty() ? "" : " · " + sc.tags)
+                            + (sz.isEmpty() ? "" : " · " + sz);
+                        card.addView(label(head, 12, true, textPrimary));
+                        TextView subTv = label(sc.title, 11, false, textSecondary);
+                        subTv.setMaxLines(2);
+                        subTv.setEllipsize(TextUtils.TruncateAt.END);
+                        card.addView(subTv);
+
+                        card.setOnClickListener(v -> {
+                            picker.dismiss();
+                            Intent intent = new Intent(this, YouTubeStyledPlayerActivity.class);
+                            intent.putExtra("stream_url", sc.url);
+                            if (!sc.proxyHeadersJson.isEmpty()) {
+                                intent.putExtra("proxy_headers", sc.proxyHeadersJson);
+                            }
+                            intent.putExtra("meta_id", metaId);
+                            intent.putExtra("media_type", type);
+                            intent.putExtra("video_id", videoId);
+                            intent.putExtra("title", title);
+                            intent.putExtra("poster", poster);
+                            if (episodeLabel != null) intent.putExtra("episode_label", episodeLabel);
+                            if (nextVideoId != null) intent.putExtra("next_video_id", nextVideoId);
+                            startActivity(intent);
+                        });
+                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        slp.setMargins(0, 0, 0, dp(6));
+                        listWrap.addView(card, slp);
+                    }
+                    if (shown == 0) {
+                        listWrap.addView(label("No streams match this filter.", 12, false, textSecondary));
+                    }
+                };
+                renderStreamsRef[0].run();
+                picker.show();
             });
         });
     }
 
     // ==================== UI HELPERS ====================
     private List<CatalogRef> collectCatalogs(String filterType) {
+        return collectCatalogs(filterType, true);
+    }
+
+    private List<CatalogRef> collectCatalogs(String filterType, boolean excludeSearchOnly) {
         List<CatalogRef> out = new ArrayList<>();
         for (LoadedAddon addon : addons) {
+            if (!addonStore.isEnabled(addon.manifestUrl)) continue;
             JSONArray cats = addon.manifest.optJSONArray("catalogs");
             if (cats == null) continue;
             for (int i = 0; i < cats.length(); i++) {
                 JSONObject c = cats.optJSONObject(i);
                 if (c == null) continue;
-                String t = c.optString("type", "");
-                String id = c.optString("id", "");
+                String t = c.optString("type", "").trim();
+                String id = c.optString("id", "").trim();
                 String name = c.optString("name", t);
-                if (!"movie".equals(t) && !"series".equals(t)) continue;
+                if (t.isEmpty() || id.isEmpty()) continue;
                 if (!"all".equals(filterType) && !filterType.equals(t)) continue;
+                if (excludeSearchOnly && isSearchOnlyCatalog(c)) continue;
                 out.add(new CatalogRef(addon, t, id, name + " · " + addon.name));
             }
         }
         return out;
+    }
+
+    private boolean isSearchOnlyCatalog(JSONObject catalog) {
+        JSONArray extra = catalog.optJSONArray("extra");
+        if (extra == null) return false;
+        for (int i = 0; i < extra.length(); i++) {
+            JSONObject e = extra.optJSONObject(i);
+            if (e != null && "search".equals(e.optString("name", "")) && e.optBoolean("isRequired", false)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private interface OnMetaAction {
@@ -3691,7 +4407,7 @@ public final class StremioActivity extends Activity {
         t.setPadding(dp(1), dp(4), dp(1), 0);
         card.addView(t);
 
-        if (!sub.isEmpty() && (!libraryStore.getHideReleaseDates() || progressPct > 0)) {
+        if (!sub.isEmpty()) {
             TextView s = label(sub, 10, false, textSecondary);
             s.setSingleLine(true);
             s.setEllipsize(TextUtils.TruncateAt.END);
@@ -3938,6 +4654,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
@@ -3950,9 +4668,11 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
+import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
 
@@ -3961,6 +4681,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -3971,6 +4692,7 @@ import java.util.concurrent.Executors;
  */
 public final class YouTubeStyledPlayerActivity extends Activity implements HostUiBridge.HostActionHandler {
     private static final float[] SPEEDS = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+    private static final String[] SUB_SIZES = {"Small", "Normal", "Large"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -3978,6 +4700,8 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
 
     private VideoView fallbackVideoView;
     private MediaPlayer activeMediaPlayer;
+    private MediaController mediaController;
+    private AudioManager audioManager;
     private LibraryStore libraryStore;
     private AddonStore addonStore;
 
@@ -3990,16 +4714,74 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
     private String poster;
     private String episodeLabel;
     private String nextVideoId;
+
     private boolean captionsActive = false;
     private boolean fullscreenLocked = true;
+    private boolean screenLocked = false;
+    private boolean nextBannerDismissed = false;
+    private int nextCountdownSec = 8;
+    private int subtitleSizeIdx = 1;
+    private int subtitleDelayMs = 0;
+
+    private float gestureStartY = 0f;
+    private float gestureStartBrightness = 0.5f;
+    private int gestureStartVolume = 0;
+    private boolean gestureVerticalActive = false;
+    private boolean gestureRightSide = false;
+
     private View ccButtonView;
     private LinearLayout topBar;
+    private Button unlockBtn;
+    private TextView gestureHud;
+    private LinearLayout nextBanner;
+    private TextView nextBannerText;
+
+    private final Runnable hideHudRunnable = () -> {
+        if (gestureHud != null) gestureHud.setVisibility(View.GONE);
+    };
+
+    private final Runnable hideUnlockRunnable = () -> {
+        if (unlockBtn != null && screenLocked) unlockBtn.setVisibility(View.GONE);
+    };
 
     private final Runnable progressSaver = new Runnable() {
         @Override
         public void run() {
             saveCurrentPosition();
             main.postDelayed(this, 5000L);
+        }
+    };
+
+    private final Runnable nextCountdownTick = new Runnable() {
+        @Override
+        public void run() {
+            if (nextVideoId == null || nextVideoId.isEmpty() || nextBannerDismissed || !libraryStore.getAutoplayNext()) {
+                hideNextBanner();
+                return;
+            }
+            if (fallbackVideoView != null && fallbackVideoView.isPlaying()) {
+                int dur = fallbackVideoView.getDuration();
+                int pos = fallbackVideoView.getCurrentPosition();
+                int remaining = dur - pos;
+                if (dur > 30_000 && remaining > 0 && remaining <= 20_000) {
+                    if (nextBanner != null && nextBanner.getVisibility() != View.VISIBLE) {
+                        nextCountdownSec = 8;
+                        nextBanner.setVisibility(View.VISIBLE);
+                    }
+                    if (nextBannerText != null) {
+                        nextBannerText.setText("Up next in " + nextCountdownSec + "s");
+                    }
+                    if (nextCountdownSec <= 0) {
+                        hideNextBanner();
+                        onNextEpisodeClick(YouTubeStyledPlayerActivity.this);
+                        return;
+                    }
+                    nextCountdownSec--;
+                } else if (nextBanner != null && nextBanner.getVisibility() == View.VISIBLE) {
+                    hideNextBanner();
+                }
+            }
+            main.postDelayed(this, 1000L);
         }
     };
 
@@ -4012,6 +4794,7 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         libraryStore = new LibraryStore(this);
         addonStore = AddonStore.getInstance(this);
         client = new StremioClient(this);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         streamUrl = getIntent().getStringExtra("stream_url");
         proxyHeadersJson = getIntent().getStringExtra("proxy_headers");
@@ -4046,9 +4829,9 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         root.setBackgroundColor(Color.BLACK);
 
         fallbackVideoView = new VideoView(this);
-        MediaController controller = new MediaController(this);
-        controller.setAnchorView(fallbackVideoView);
-        fallbackVideoView.setMediaController(controller);
+        mediaController = new MediaController(this);
+        mediaController.setAnchorView(fallbackVideoView);
+        fallbackVideoView.setMediaController(mediaController);
         root.addView(fallbackVideoView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
         ));
@@ -4056,12 +4839,83 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        int pad = Math.round(10 * getResources().getDisplayMetrics().density);
+        int pad = dp(10);
         topBar.setPadding(pad, pad, pad, pad);
         rebuildOverlayBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ));
+
+        // Transient HUD for brightness / volume vertical swipes
+        gestureHud = new TextView(this);
+        gestureHud.setTextColor(Color.WHITE);
+        gestureHud.setTextSize(14f);
+        gestureHud.setPadding(dp(16), dp(8), dp(16), dp(8));
+        gestureHud.setBackground(pillBg(Color.argb(190, 12, 12, 16), 12));
+        gestureHud.setVisibility(View.GONE);
+        root.addView(gestureHud, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ));
+
+        // Screen-lock floating unlock button
+        unlockBtn = new Button(this);
+        unlockBtn.setText("🔒 Unlock");
+        unlockBtn.setAllCaps(false);
+        unlockBtn.setTextSize(12f);
+        unlockBtn.setTextColor(Color.WHITE);
+        unlockBtn.setPadding(dp(14), 0, dp(14), 0);
+        unlockBtn.setBackground(pillBg(Color.argb(210, 20, 20, 26), 16));
+        unlockBtn.setVisibility(View.GONE);
+        unlockBtn.setOnClickListener(v -> setScreenLocked(false));
+        FrameLayout.LayoutParams ulp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        ulp.setMargins(0, 0, 0, dp(24));
+        root.addView(unlockBtn, ulp);
+
+        // Next-episode countdown banner
+        nextBanner = new LinearLayout(this);
+        nextBanner.setOrientation(LinearLayout.HORIZONTAL);
+        nextBanner.setGravity(Gravity.CENTER_VERTICAL);
+        nextBanner.setPadding(dp(14), dp(8), dp(10), dp(8));
+        nextBanner.setBackground(pillBg(Color.argb(225, 16, 16, 20), 12));
+        nextBanner.setVisibility(View.GONE);
+
+        nextBannerText = new TextView(this);
+        nextBannerText.setTextColor(Color.WHITE);
+        nextBannerText.setTextSize(12f);
+        nextBanner.addView(nextBannerText);
+
+        Button cancelNext = new Button(this);
+        cancelNext.setText("Cancel");
+        cancelNext.setAllCaps(false);
+        cancelNext.setTextSize(11f);
+        cancelNext.setTextColor(Color.LTGRAY);
+        cancelNext.setBackgroundColor(Color.TRANSPARENT);
+        cancelNext.setOnClickListener(v -> {
+            nextBannerDismissed = true;
+            hideNextBanner();
+        });
+        nextBanner.addView(cancelNext);
+
+        Button playNow = new Button(this);
+        playNow.setText("Play now");
+        playNow.setAllCaps(false);
+        playNow.setTextSize(11f);
+        playNow.setTextColor(Color.WHITE);
+        playNow.setBackground(pillBg(Color.rgb(225, 29, 72), 10));
+        playNow.setPadding(dp(10), 0, dp(10), 0);
+        playNow.setOnClickListener(v -> {
+            hideNextBanner();
+            onNextEpisodeClick(this);
+        });
+        nextBanner.addView(playNow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END
+        );
+        nlp.setMargins(0, 0, dp(16), dp(22));
+        root.addView(nextBanner, nlp);
 
         setContentView(root);
 
@@ -4072,17 +4926,23 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
             fallbackVideoView.start();
         });
         fallbackVideoView.setOnCompletionListener(mp -> {
+            hideNextBanner();
             if (videoId != null) {
                 libraryStore.setWatched(videoId, true);
                 if (libraryStore.getRememberProgress()) {
                     libraryStore.saveProgress(buildProgressItem(0L, mp.getDuration()));
                 }
             }
-            if (libraryStore.getAutoplayNext() && nextVideoId != null && !nextVideoId.isEmpty()) {
+            if (libraryStore.getAutoplayNext() && nextVideoId != null && !nextVideoId.isEmpty() && !nextBannerDismissed) {
                 onNextEpisodeClick(this);
             }
         });
         fallbackVideoView.setOnErrorListener((mp, what, extra) -> {
+            if (libraryStore.getAutoExternalOnError()) {
+                Toast.makeText(this, "Stream failed — opening in external player...", Toast.LENGTH_SHORT).show();
+                openInExternalPlayer();
+                return true;
+            }
             new AlertDialog.Builder(this)
                 .setTitle("Codec or stream error")
                 .setMessage("Android's built-in VideoView couldn't play this stream (MKV/AC3/custom headers). Open it in VLC, MX Player, or mpv?")
@@ -4094,17 +4954,91 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
 
         GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (screenLocked && unlockBtn != null) {
+                    unlockBtn.setVisibility(View.VISIBLE);
+                    main.removeCallbacks(hideUnlockRunnable);
+                    main.postDelayed(hideUnlockRunnable, 2600L);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (fallbackVideoView == null) return false;
+                if (screenLocked || fallbackVideoView == null) return true;
                 boolean forward = e.getX() > (fallbackVideoView.getWidth() / 2f);
-                int target = fallbackVideoView.getCurrentPosition() + (forward ? 10_000 : -10_000);
+                int stepMs = libraryStore.getDoubleTapSeekSec() * 1000;
+                int target = fallbackVideoView.getCurrentPosition() + (forward ? stepMs : -stepMs);
                 fallbackVideoView.seekTo(Math.max(0, target));
+                showHud((forward ? "+" : "-") + libraryStore.getDoubleTapSeekSec() + "s");
                 return true;
             }
         });
-        fallbackVideoView.setOnTouchListener((v, ev) -> detector.onTouchEvent(ev));
+
+        fallbackVideoView.setOnTouchListener((v, ev) -> {
+            detector.onTouchEvent(ev);
+            if (screenLocked) return true;
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                gestureStartY = ev.getY();
+                gestureVerticalActive = false;
+                gestureRightSide = ev.getX() > (v.getWidth() / 2f);
+                float b = getWindow().getAttributes().screenBrightness;
+                gestureStartBrightness = b < 0f ? 0.5f : b;
+                gestureStartVolume = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+            } else if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float dy = gestureStartY - ev.getY();
+                if (!gestureVerticalActive && Math.abs(dy) > dp(22)) {
+                    gestureVerticalActive = true;
+                }
+                if (gestureVerticalActive && v.getHeight() > 0) {
+                    float delta = dy / (v.getHeight() * 0.7f);
+                    if (gestureRightSide && audioManager != null) {
+                        int maxVol = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                        int target = Math.max(0, Math.min(maxVol, gestureStartVolume + Math.round(delta * maxVol)));
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+                        showHud("Volume " + Math.round((target * 100f) / maxVol) + "%");
+                    } else {
+                        float nextB = Math.max(0.05f, Math.min(1.0f, gestureStartBrightness + delta));
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = nextB;
+                        getWindow().setAttributes(lp);
+                        showHud("Brightness " + Math.round(nextB * 100f) + "%");
+                    }
+                    return true;
+                }
+            }
+            return false;
+        });
 
         main.postDelayed(progressSaver, 5000L);
+        main.postDelayed(nextCountdownTick, 1000L);
+    }
+
+    private void setScreenLocked(boolean locked) {
+        screenLocked = locked;
+        if (topBar != null) topBar.setVisibility(locked ? View.GONE : View.VISIBLE);
+        if (mediaController != null) {
+            mediaController.setVisibility(locked ? View.GONE : View.VISIBLE);
+        }
+        if (unlockBtn != null) {
+            unlockBtn.setVisibility(locked ? View.VISIBLE : View.GONE);
+            main.removeCallbacks(hideUnlockRunnable);
+            if (locked) main.postDelayed(hideUnlockRunnable, 2200L);
+        }
+        Toast.makeText(this, locked ? "Controls locked" : "Controls unlocked", Toast.LENGTH_SHORT).show();
+    }
+
+    private void hideNextBanner() {
+        if (nextBanner != null) nextBanner.setVisibility(View.GONE);
+    }
+
+    private void showHud(String text) {
+        if (gestureHud == null) return;
+        gestureHud.setText(text);
+        gestureHud.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideHudRunnable);
+        main.postDelayed(hideHudRunnable, 900L);
     }
 
     private void rebuildOverlayBar() {
@@ -4117,6 +5051,18 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
 
         View spacer = new View(this);
         topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Button lockBtn = new Button(this);
+        lockBtn.setText("Lock");
+        lockBtn.setAllCaps(false);
+        lockBtn.setTextSize(11f);
+        lockBtn.setTextColor(Color.WHITE);
+        lockBtn.setBackground(pillBg(Color.argb(140, 20, 20, 26), 10));
+        lockBtn.setPadding(dp(10), 0, dp(10), 0);
+        lockBtn.setOnClickListener(v -> setScreenLocked(true));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lLp.setMargins(0, 0, dp(4), 0);
+        topBar.addView(lockBtn, lLp);
 
         ccButtonView = HostUiBridge.createOverlayButton(
             this, HostUiBridge.ICON_CAPTION, "CC", "Captions / Subtitles", captionsActive,
@@ -4157,7 +5103,6 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
             intent.setDataAndType(Uri.parse(streamUrl), "video/*");
             if (title != null) intent.putExtra("title", title);
             if (proxyHeadersJson != null && !proxyHeadersJson.isEmpty()) {
-                // Best-effort MX/VLC header passing (values are never logged)
                 JSONObject obj = new JSONObject(proxyHeadersJson);
                 List<String> flat = new ArrayList<>();
                 Iterator<String> keys = obj.keys();
@@ -4183,8 +5128,10 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         executor.execute(() -> {
             List<StremioClient.SubtitleCandidate> found = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
+                if (!addonStore.isEnabled(url)) continue;
                 StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "subtitles")) continue;
+                String subType = mediaType != null ? mediaType : "movie";
+                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "subtitles", subType, videoId)) continue;
                 String addonName = mRes.data.optString("name", "Subtitle addon");
                 StremioClient.Result<List<StremioClient.SubtitleCandidate>> sRes =
                     client.fetchSubtitles(url, addonName, mediaType != null ? mediaType : "movie", videoId);
@@ -4193,6 +5140,8 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
             main.post(() -> {
                 List<CharSequence> labels = new ArrayList<>();
                 labels.add("Off");
+                labels.add("Text size: " + SUB_SIZES[subtitleSizeIdx]);
+                labels.add("Sync delay: " + formatDelay(subtitleDelayMs));
                 for (StremioClient.SubtitleCandidate sc : found) labels.add(sc.lang + " · " + sc.addonName);
                 new AlertDialog.Builder(context)
                     .setTitle("Captions (Stremio Addons)")
@@ -4200,9 +5149,14 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                         if (idx == 0) {
                             captionsActive = false;
                             Toast.makeText(context, "Captions off", Toast.LENGTH_SHORT).show();
+                        } else if (idx == 1) {
+                            subtitleSizeIdx = (subtitleSizeIdx + 1) % SUB_SIZES.length;
+                            Toast.makeText(context, "Subtitle size: " + SUB_SIZES[subtitleSizeIdx], Toast.LENGTH_SHORT).show();
+                        } else if (idx == 2) {
+                            openSubtitleDelayDialog(context);
                         } else {
                             captionsActive = true;
-                            StremioClient.SubtitleCandidate sub = found.get(idx - 1);
+                            StremioClient.SubtitleCandidate sub = found.get(idx - 3);
                             try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activeMediaPlayer != null) {
                                     if (sub.url.toLowerCase().contains(".vtt")) {
@@ -4217,6 +5171,23 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                     .show();
             });
         });
+    }
+
+    private void openSubtitleDelayDialog(Context context) {
+        final int[] steps = {-2000, -1000, -500, 0, 500, 1000, 2000};
+        CharSequence[] items = new CharSequence[steps.length];
+        for (int i = 0; i < steps.length; i++) items[i] = formatDelay(steps[i]);
+        new AlertDialog.Builder(context)
+            .setTitle("Subtitle sync delay")
+            .setItems(items, (d, idx) -> {
+                subtitleDelayMs = steps[idx];
+                Toast.makeText(context, "Sync delay set to " + formatDelay(subtitleDelayMs) + " (use VLC/MX for live VideoView shift)", Toast.LENGTH_SHORT).show();
+            })
+            .show();
+    }
+
+    private String formatDelay(int ms) {
+        return String.format(Locale.US, "%+.1fs", ms / 1000f);
     }
 
     @Override
@@ -4285,8 +5256,9 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         executor.execute(() -> {
             List<StremioClient.StreamCandidate> candidates = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
+                if (!addonStore.isEnabled(url)) continue;
                 StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream")) continue;
+                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", "series", targetId)) continue;
                 String addonName = mRes.data.optString("name", "Addon");
                 StremioClient.Result<StremioClient.StreamBatch> res =
                     client.fetchHttpStreams(url, addonName, "series", targetId);
@@ -4300,6 +5272,7 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
                 saveCurrentPosition();
                 videoId = targetId;
                 nextVideoId = null;
+                nextBannerDismissed = false;
                 streamUrl = candidates.get(0).url;
                 proxyHeadersJson = candidates.get(0).proxyHeadersJson;
                 if (fallbackVideoView != null) {
@@ -4333,6 +5306,17 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
         return p;
     }
 
+    private GradientDrawable pillBg(int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
@@ -4344,6 +5328,9 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
     protected void onDestroy() {
         super.onDestroy();
         main.removeCallbacks(progressSaver);
+        main.removeCallbacks(nextCountdownTick);
+        main.removeCallbacks(hideHudRunnable);
+        main.removeCallbacks(hideUnlockRunnable);
         executor.shutdownNow();
         HostUiBridge.clearActiveSession();
         if (fallbackVideoView != null) {
@@ -4359,20 +5346,27 @@ public final class YouTubeStyledPlayerActivity extends Activity implements HostU
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.media3.common.C;
@@ -4388,6 +5382,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.SubtitleView;
 
 import org.json.JSONObject;
 
@@ -4396,23 +5391,29 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
  * RECOMMENDED Default Player: Media3 ExoPlayer (~4.9 MB bundled AARs).
- * Supports HLS, MKV, multi-audio, .srt/.vtt subtitles, playback speed, Stremio proxyHeaders
- * forwarding (never logged), and graceful "Open in external player" fallback (VLC / MX / mpv).
+ * Supports HLS, MKV, multi-audio, .srt/.vtt subtitles, text size & sync delay controls,
+ * screen lock, vertical brightness/volume swipes, next-episode countdown banner,
+ * Stremio proxyHeaders forwarding (never logged), and external player (VLC / MX / mpv) fallback.
  */
 public final class YouTubeStyledPlayerActivity extends Activity {
     private static final float[] SPEEDS = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+    private static final String[] SUB_SIZES = {"Small", "Normal", "Large"};
+    private static final float[] SUB_SIZE_SP = {14f, 18f, 24f};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private StremioClient client;
 
     private ExoPlayer player;
+    private PlayerView playerView;
+    private AudioManager audioManager;
     private DefaultHttpDataSource.Factory httpFactory;
     private LibraryStore libraryStore;
     private AddonStore addonStore;
@@ -4426,15 +5427,73 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private String poster;
     private String episodeLabel;
     private String nextVideoId;
+
     private boolean captionsActive = false;
     private boolean fullscreenLocked = true;
+    private boolean screenLocked = false;
+    private boolean nextBannerDismissed = false;
+    private int nextCountdownSec = 8;
+    private int subtitleSizeIdx = 1;
+    private int subtitleDelayMs = 0;
+
+    private float gestureStartY = 0f;
+    private float gestureStartBrightness = 0.5f;
+    private int gestureStartVolume = 0;
+    private boolean gestureVerticalActive = false;
+    private boolean gestureRightSide = false;
+
     private LinearLayout topBar;
+    private Button unlockBtn;
+    private TextView gestureHud;
+    private LinearLayout nextBanner;
+    private TextView nextBannerText;
+
+    private final Runnable hideHudRunnable = () -> {
+        if (gestureHud != null) gestureHud.setVisibility(View.GONE);
+    };
+
+    private final Runnable hideUnlockRunnable = () -> {
+        if (unlockBtn != null && screenLocked) unlockBtn.setVisibility(View.GONE);
+    };
 
     private final Runnable progressSaver = new Runnable() {
         @Override
         public void run() {
             saveCurrentPosition();
             main.postDelayed(this, 5000L);
+        }
+    };
+
+    private final Runnable nextCountdownTick = new Runnable() {
+        @Override
+        public void run() {
+            if (nextVideoId == null || nextVideoId.isEmpty() || nextBannerDismissed || !libraryStore.getAutoplayNext()) {
+                hideNextBanner();
+                return;
+            }
+            if (player != null && player.isPlaying()) {
+                long dur = player.getDuration();
+                long pos = player.getCurrentPosition();
+                long remaining = dur - pos;
+                if (dur > 30_000L && remaining > 0L && remaining <= 20_000L) {
+                    if (nextBanner != null && nextBanner.getVisibility() != View.VISIBLE) {
+                        nextCountdownSec = 8;
+                        nextBanner.setVisibility(View.VISIBLE);
+                    }
+                    if (nextBannerText != null) {
+                        nextBannerText.setText("Up next in " + nextCountdownSec + "s");
+                    }
+                    if (nextCountdownSec <= 0) {
+                        hideNextBanner();
+                        launchNextEpisode();
+                        return;
+                    }
+                    nextCountdownSec--;
+                } else if (nextBanner != null && nextBanner.getVisibility() == View.VISIBLE) {
+                    hideNextBanner();
+                }
+            }
+            main.postDelayed(this, 1000L);
         }
     };
 
@@ -4447,6 +5506,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         libraryStore = new LibraryStore(this);
         addonStore = AddonStore.getInstance(this);
         client = new StremioClient(this);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         streamUrl = getIntent().getStringExtra("stream_url");
         proxyHeadersJson = getIntent().getStringExtra("proxy_headers");
@@ -4467,20 +5527,92 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        PlayerView playerView = new PlayerView(this);
+        playerView = new PlayerView(this);
         playerView.setShowSubtitleButton(true);
+        applySubtitleSize();
         root.addView(playerView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.END);
-        topBar.setPadding(16, 16, 16, 16);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(10), dp(10), dp(10), dp(10));
         rebuildOverlayBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ));
+
+        // Transient HUD for brightness / volume vertical swipes
+        gestureHud = new TextView(this);
+        gestureHud.setTextColor(Color.WHITE);
+        gestureHud.setTextSize(14f);
+        gestureHud.setPadding(dp(16), dp(8), dp(16), dp(8));
+        gestureHud.setBackground(pillBg(Color.argb(190, 12, 12, 16), 12));
+        gestureHud.setVisibility(View.GONE);
+        root.addView(gestureHud, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ));
+
+        // Screen-lock floating unlock button
+        unlockBtn = new Button(this);
+        unlockBtn.setText("🔒 Unlock");
+        unlockBtn.setAllCaps(false);
+        unlockBtn.setTextSize(12f);
+        unlockBtn.setTextColor(Color.WHITE);
+        unlockBtn.setPadding(dp(14), 0, dp(14), 0);
+        unlockBtn.setBackground(pillBg(Color.argb(210, 20, 20, 26), 16));
+        unlockBtn.setVisibility(View.GONE);
+        unlockBtn.setOnClickListener(v -> setScreenLocked(false));
+        FrameLayout.LayoutParams ulp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        ulp.setMargins(0, 0, 0, dp(24));
+        root.addView(unlockBtn, ulp);
+
+        // Next-episode countdown banner
+        nextBanner = new LinearLayout(this);
+        nextBanner.setOrientation(LinearLayout.HORIZONTAL);
+        nextBanner.setGravity(Gravity.CENTER_VERTICAL);
+        nextBanner.setPadding(dp(14), dp(8), dp(10), dp(8));
+        nextBanner.setBackground(pillBg(Color.argb(225, 16, 16, 20), 12));
+        nextBanner.setVisibility(View.GONE);
+
+        nextBannerText = new TextView(this);
+        nextBannerText.setTextColor(Color.WHITE);
+        nextBannerText.setTextSize(12f);
+        nextBanner.addView(nextBannerText);
+
+        Button cancelNext = new Button(this);
+        cancelNext.setText("Cancel");
+        cancelNext.setAllCaps(false);
+        cancelNext.setTextSize(11f);
+        cancelNext.setTextColor(Color.LTGRAY);
+        cancelNext.setBackgroundColor(Color.TRANSPARENT);
+        cancelNext.setOnClickListener(v -> {
+            nextBannerDismissed = true;
+            hideNextBanner();
+        });
+        nextBanner.addView(cancelNext);
+
+        Button playNow = new Button(this);
+        playNow.setText("Play now");
+        playNow.setAllCaps(false);
+        playNow.setTextSize(11f);
+        playNow.setTextColor(Color.WHITE);
+        playNow.setBackground(pillBg(Color.rgb(225, 29, 72), 10));
+        playNow.setPadding(dp(10), 0, dp(10), 0);
+        playNow.setOnClickListener(v -> {
+            hideNextBanner();
+            launchNextEpisode();
+        });
+        nextBanner.addView(playNow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END
+        );
+        nlp.setMargins(0, 0, dp(16), dp(22));
+        root.addView(nextBanner, nlp);
 
         setContentView(root);
 
@@ -4501,6 +5633,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         player.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(PlaybackException error) {
+                if (libraryStore.getAutoExternalOnError()) {
+                    Toast.makeText(YouTubeStyledPlayerActivity.this, "Playback failed — opening in external player...", Toast.LENGTH_SHORT).show();
+                    openInExternalPlayer();
+                    return;
+                }
                 new AlertDialog.Builder(YouTubeStyledPlayerActivity.this)
                     .setTitle("Stream playback failed")
                     .setMessage("Error: " + error.getErrorCodeName() + ". You can retry or open this stream in VLC, MX Player, or mpv.")
@@ -4515,11 +5652,12 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_ENDED && videoId != null) {
+                    hideNextBanner();
                     libraryStore.setWatched(videoId, true);
                     if (libraryStore.getRememberProgress()) {
                         libraryStore.saveProgress(buildProgressItem(0L, player.getDuration()));
                     }
-                    if (libraryStore.getAutoplayNext() && nextVideoId != null && !nextVideoId.isEmpty()) {
+                    if (libraryStore.getAutoplayNext() && nextVideoId != null && !nextVideoId.isEmpty() && !nextBannerDismissed) {
                         launchNextEpisode();
                     }
                 }
@@ -4528,15 +5666,99 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
         GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (screenLocked && unlockBtn != null) {
+                    unlockBtn.setVisibility(View.VISIBLE);
+                    main.removeCallbacks(hideUnlockRunnable);
+                    main.postDelayed(hideUnlockRunnable, 2600L);
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (player == null) return false;
+                if (screenLocked || player == null) return true;
                 boolean forward = e.getX() > (playerView.getWidth() / 2f);
-                player.seekTo(Math.max(0L, player.getCurrentPosition() + (forward ? 10_000L : -10_000L)));
+                long stepMs = libraryStore.getDoubleTapSeekSec() * 1000L;
+                player.seekTo(Math.max(0L, player.getCurrentPosition() + (forward ? stepMs : -stepMs)));
+                showHud((forward ? "+" : "-") + libraryStore.getDoubleTapSeekSec() + "s");
                 return true;
             }
         });
-        playerView.setOnTouchListener((v, ev) -> detector.onTouchEvent(ev));
+
+        playerView.setOnTouchListener((v, ev) -> {
+            detector.onTouchEvent(ev);
+            if (screenLocked) return true;
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                gestureStartY = ev.getY();
+                gestureVerticalActive = false;
+                gestureRightSide = ev.getX() > (v.getWidth() / 2f);
+                float b = getWindow().getAttributes().screenBrightness;
+                gestureStartBrightness = b < 0f ? 0.5f : b;
+                gestureStartVolume = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+            } else if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float dy = gestureStartY - ev.getY();
+                if (!gestureVerticalActive && Math.abs(dy) > dp(22)) {
+                    gestureVerticalActive = true;
+                }
+                if (gestureVerticalActive && v.getHeight() > 0) {
+                    float delta = dy / (v.getHeight() * 0.7f);
+                    if (gestureRightSide && audioManager != null) {
+                        int maxVol = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                        int target = Math.max(0, Math.min(maxVol, gestureStartVolume + Math.round(delta * maxVol)));
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+                        showHud("Volume " + Math.round((target * 100f) / maxVol) + "%");
+                    } else {
+                        float nextB = Math.max(0.05f, Math.min(1.0f, gestureStartBrightness + delta));
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = nextB;
+                        getWindow().setAttributes(lp);
+                        showHud("Brightness " + Math.round(nextB * 100f) + "%");
+                    }
+                    return true;
+                }
+            }
+            return false;
+        });
+
         main.postDelayed(progressSaver, 5000L);
+        main.postDelayed(nextCountdownTick, 1000L);
+    }
+
+    private void setScreenLocked(boolean locked) {
+        screenLocked = locked;
+        if (topBar != null) topBar.setVisibility(locked ? View.GONE : View.VISIBLE);
+        if (playerView != null) {
+            playerView.setUseController(!locked);
+            if (locked) playerView.hideController();
+        }
+        if (unlockBtn != null) {
+            unlockBtn.setVisibility(locked ? View.VISIBLE : View.GONE);
+            main.removeCallbacks(hideUnlockRunnable);
+            if (locked) main.postDelayed(hideUnlockRunnable, 2200L);
+        }
+        Toast.makeText(this, locked ? "Controls locked" : "Controls unlocked", Toast.LENGTH_SHORT).show();
+    }
+
+    private void applySubtitleSize() {
+        if (playerView == null) return;
+        SubtitleView sv = playerView.getSubtitleView();
+        if (sv != null) {
+            sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SIZE_SP[subtitleSizeIdx]);
+        }
+    }
+
+    private void hideNextBanner() {
+        if (nextBanner != null) nextBanner.setVisibility(View.GONE);
+    }
+
+    private void showHud(String text) {
+        if (gestureHud == null) return;
+        gestureHud.setText(text);
+        gestureHud.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideHudRunnable);
+        main.postDelayed(hideHudRunnable, 900L);
     }
 
     // Safely forward Stremio behaviorHints.proxyHeaders.request (never logged!)
@@ -4562,6 +5784,26 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private void rebuildOverlayBar() {
         if (topBar == null) return;
         topBar.removeAllViews();
+
+        topBar.addView(HostUiBridge.createOverlayButton(
+            this, HostUiBridge.ICON_BACK, "←", "Back", false, v -> finish()
+        ));
+
+        View spacer = new View(this);
+        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Button lockBtn = new Button(this);
+        lockBtn.setText("Lock");
+        lockBtn.setAllCaps(false);
+        lockBtn.setTextSize(11f);
+        lockBtn.setTextColor(Color.WHITE);
+        lockBtn.setBackground(pillBg(Color.argb(140, 20, 20, 26), 10));
+        lockBtn.setPadding(dp(10), 0, dp(10), 0);
+        lockBtn.setOnClickListener(v -> setScreenLocked(true));
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lLp.setMargins(0, 0, dp(4), 0);
+        topBar.addView(lockBtn, lLp);
+
         topBar.addView(HostUiBridge.createOverlayButton(
             this, HostUiBridge.ICON_CAPTION, "CC", "Captions", captionsActive, v -> openSubtitleMenu()
         ));
@@ -4687,8 +5929,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         executor.execute(() -> {
             List<StremioClient.SubtitleCandidate> found = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
+                if (!addonStore.isEnabled(url)) continue;
                 StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "subtitles")) continue;
+                String subType = mediaType != null ? mediaType : "movie";
+                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "subtitles", subType, videoId)) continue;
                 String addonName = mRes.data.optString("name", "Subtitle addon");
                 StremioClient.Result<List<StremioClient.SubtitleCandidate>> sRes =
                     client.fetchSubtitles(url, addonName, mediaType != null ? mediaType : "movie", videoId);
@@ -4697,19 +5941,49 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             main.post(() -> {
                 List<CharSequence> labels = new ArrayList<>();
                 labels.add("Off");
+                labels.add("Text size: " + SUB_SIZES[subtitleSizeIdx]);
+                labels.add("Sync delay: " + formatDelay(subtitleDelayMs));
                 for (StremioClient.SubtitleCandidate sc : found) labels.add(sc.lang + " · " + sc.addonName);
                 new AlertDialog.Builder(this)
                     .setTitle("Captions")
                     .setItems(labels.toArray(new CharSequence[0]), (d, idx) -> {
                         if (player == null) return;
+                        if (idx == 1) {
+                            subtitleSizeIdx = (subtitleSizeIdx + 1) % SUB_SIZES.length;
+                            applySubtitleSize();
+                            Toast.makeText(this, "Subtitle size: " + SUB_SIZES[subtitleSizeIdx], Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (idx == 2) {
+                            openSubtitleDelayDialog();
+                            return;
+                        }
                         long pos = player.getCurrentPosition();
                         captionsActive = idx != 0;
-                        loadMediaItem(streamUrl, idx == 0 ? null : found.get(idx - 1).url, pos);
+                        loadMediaItem(streamUrl, idx == 0 ? null : found.get(idx - 3).url, pos);
+                        applySubtitleSize();
                         rebuildOverlayBar();
                     })
                     .show();
             });
         });
+    }
+
+    private void openSubtitleDelayDialog() {
+        final int[] steps = {-2000, -1000, -500, 0, 500, 1000, 2000};
+        CharSequence[] items = new CharSequence[steps.length];
+        for (int i = 0; i < steps.length; i++) items[i] = formatDelay(steps[i]);
+        new AlertDialog.Builder(this)
+            .setTitle("Subtitle sync delay")
+            .setItems(items, (d, idx) -> {
+                subtitleDelayMs = steps[idx];
+                Toast.makeText(this, "Sync delay set to " + formatDelay(subtitleDelayMs) + " (use VLC/MX for live offset shift)", Toast.LENGTH_SHORT).show();
+            })
+            .show();
+    }
+
+    private String formatDelay(int ms) {
+        return String.format(Locale.US, "%+.1fs", ms / 1000f);
     }
 
     private void launchNextEpisode() {
@@ -4718,8 +5992,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         executor.execute(() -> {
             List<StremioClient.StreamCandidate> candidates = new ArrayList<>();
             for (String url : addonStore.getManifestUrls()) {
+                if (!addonStore.isEnabled(url)) continue;
                 StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream")) continue;
+                if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", "series", targetId)) continue;
                 String addonName = mRes.data.optString("name", "Addon");
                 StremioClient.Result<StremioClient.StreamBatch> res =
                     client.fetchHttpStreams(url, addonName, "series", targetId);
@@ -4733,6 +6008,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 saveCurrentPosition();
                 videoId = targetId;
                 nextVideoId = null;
+                nextBannerDismissed = false;
                 streamUrl = candidates.get(0).url;
                 proxyHeadersJson = candidates.get(0).proxyHeadersJson;
                 applyProxyHeaders(proxyHeadersJson);
@@ -4760,6 +6036,17 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         return p;
     }
 
+    private GradientDrawable pillBg(int color, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
@@ -4771,11 +6058,15 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         main.removeCallbacks(progressSaver);
+        main.removeCallbacks(nextCountdownTick);
+        main.removeCallbacks(hideHudRunnable);
+        main.removeCallbacks(hideUnlockRunnable);
         executor.shutdownNow();
         if (player != null) { player.release(); player = null; }
     }
 }
 `;
+
 
   return [
     {

@@ -47,6 +47,7 @@ export interface InstalledAddon {
   baseUrl: string;
   manifest: StremioManifest;
   installedAt: number;
+  enabled?: boolean;
   lastError?: string;
 }
 
@@ -114,6 +115,8 @@ export interface ResolvedHttpStream {
   title: string;
   quality: string;
   sizeLabel: string;
+  sizeBytes?: number;
+  tags?: string[];
   sourceLabel: string;
   filename?: string;
   notWebReady?: boolean;
@@ -163,23 +166,24 @@ export interface WatchProgressEntry {
   lastStreamTitle?: string;
 }
 
-export type TabPlacementStrategy = 'logo-slot' | 'top-bar' | 'you-menu' | 'bottom-slot';
+export type TabPlacementStrategy = 'logo-slot' | 'top-bar' | 'you-menu';
 
 export type HostYouTubeTheme = 'youtube' | 'amoled' | 'material-you' | 'catppuccin';
 export type StreamSortOrder = 'quality' | 'size' | 'addon';
+export type LibrarySortOrder = 'recent' | 'title' | 'year';
 
 export interface NuvioLayoutPrefs {
   shelfRows: 1 | 2 | 3 | 4;
-  showHeroRatings: boolean;
-  hideReleaseDates: boolean;
-  heroTrailerAutoplay: boolean;
-  heroStartWithSound: boolean;
+  autoRotateHero: boolean;
   hostTheme: HostYouTubeTheme;
   posterSize: 'compact' | 'normal';
   hideWatched: boolean;
   autoplayNext: boolean;
   rememberProgress: boolean;
   streamSort: StreamSortOrder;
+  librarySort: LibrarySortOrder;
+  doubleTapSeekSec: 5 | 10 | 15 | 30;
+  autoExternalOnError: boolean;
 }
 
 export interface PatchConfig {

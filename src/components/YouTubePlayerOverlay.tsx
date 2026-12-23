@@ -6,16 +6,23 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Lock,
   Maximize2,
   Minimize2,
+  Minus,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Settings,
   SkipForward,
   SlidersHorizontal,
   Subtitles,
+  Sun,
+  Unlock,
+  Volume2,
+  X,
 } from 'lucide-react';
 import { formatTimeSec } from '../lib/stremioClient';
 import type { ResolvedHttpStream, StremioSubtitleTrack } from '../types/stremio';
@@ -26,6 +33,8 @@ interface BrowserAudioTrack {
   language?: string;
   enabled: boolean;
 }
+
+type SubtitleSize = 'small' | 'normal' | 'large';
 
 interface YouTubePlayerOverlayProps {
   stream: ResolvedHttpStream;
@@ -39,6 +48,9 @@ interface YouTubePlayerOverlayProps {
   nextEpisodeTitle?: string;
   reuseHostOverlay?: boolean;
   hostPlayerReuse?: boolean;
+  doubleTapSeekSec?: 5 | 10 | 15 | 30;
+  autoplayNext?: boolean;
+  autoExternalOnError?: boolean;
   onProgress: (positionSec: number, durationSec: number) => void;
   onEnded: () => void;
   onNextEpisode: () => void;
@@ -46,6 +58,36 @@ interface YouTubePlayerOverlayProps {
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+function parseVttTime(ts: string): number {
+  const parts = ts.trim().split(':');
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2].replace(',', '.'));
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1].replace(',', '.'));
+  }
+  return 0;
+}
+
+function formatVttTime(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  const whole = Math.floor(s);
+  const ms = Math.round((s - whole) * 1000);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+function shiftVttTimestamps(vtt: string, offsetSec: number): string {
+  if (!offsetSec) return vtt;
+  return vtt.replace(
+    /(\d{2}:\d{2}:\d{2}[.,]\d{3}|\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[.,]\d{3}|\d{2}:\d{2}[.,]\d{3})/g,
+    (_, start: string, end: string) =>
+      `${formatVttTime(parseVttTime(start) + offsetSec)} --> ${formatVttTime(parseVttTime(end) + offsetSec)}`
+  );
+}
 
 export function YouTubePlayerOverlay({
   stream,
@@ -59,6 +101,9 @@ export function YouTubePlayerOverlay({
   nextEpisodeTitle,
   reuseHostOverlay = true,
   hostPlayerReuse = true,
+  doubleTapSeekSec = 10,
+  autoplayNext = true,
+  autoExternalOnError = false,
   onProgress,
   onEnded,
   onNextEpisode,
@@ -67,20 +112,33 @@ export function YouTubePlayerOverlay({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const gestureTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const dragStartRef = useRef<{ y: number; side: 'left' | 'right'; startVal: number; moved: boolean } | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialPositionSec);
   const [duration, setDuration] = useState(0);
   const [speed, setSpeed] = useState(1);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [activeMenu, setActiveMenu] = useState<'none' | 'settings' | 'speed' | 'subs' | 'audio'>('none');
   const [seekFeedback, setSeekFeedback] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
+  const [brightness, setBrightness] = useState(1);
+  const [volume, setVolume] = useState(1);
+  const [gestureHud, setGestureHud] = useState<{ kind: 'brightness' | 'volume'; value: number } | null>(null);
+
+  const [nextCountdown, setNextCountdown] = useState<number | null>(null);
+  const [nextCancelled, setNextCancelled] = useState(false);
+
   const [selectedSubId, setSelectedSubId] = useState<string>('off');
+  const [rawVttText, setRawVttText] = useState<string | null>(null);
+  const [subDelaySec, setSubDelaySec] = useState(0);
+  const [subSize, setSubSize] = useState<SubtitleSize>('normal');
   const [activeSubBlobUrl, setActiveSubBlobUrl] = useState<string | null>(null);
   const [subError, setSubError] = useState<string | null>(null);
   const [subLoadingOne, setSubLoadingOne] = useState(false);
@@ -97,14 +155,30 @@ export function YouTubePlayerOverlay({
   useEffect(() => {
     setErrorText(null);
     setSelectedSubId('off');
+    setRawVttText(null);
     setActiveSubBlobUrl(null);
+    setSubDelaySec(0);
     setSubError(null);
+    setNextCountdown(null);
+    setNextCancelled(false);
     setCurrentTime(initialPositionSec);
   }, [stream.url, videoId, initialPositionSec]);
 
   useEffect(() => {
+    if (!rawVttText) return;
+    const shifted = shiftVttTimestamps(rawVttText, subDelaySec);
+    const blob = new Blob([shifted], { type: 'text/vtt' });
+    const nextUrl = URL.createObjectURL(blob);
+    setActiveSubBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
+  }, [rawVttText, subDelaySec]);
+
+  useEffect(() => {
     return () => {
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      if (gestureTimerRef.current) window.clearTimeout(gestureTimerRef.current);
       if (activeSubBlobUrl) URL.revokeObjectURL(activeSubBlobUrl);
     };
   }, [activeSubBlobUrl]);
@@ -117,6 +191,26 @@ export function YouTubePlayerOverlay({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  // Countdown tick when next-episode banner is visible
+  useEffect(() => {
+    if (nextCountdown === null) return;
+    if (nextCountdown <= 0) {
+      setNextCountdown(null);
+      onNextEpisode();
+      return;
+    }
+    const timer = window.setTimeout(() => setNextCountdown((c) => (c === null ? null : c - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextCountdown, onNextEpisode]);
+
+  // Apply subtitle cue sizing cleanly via dynamic style only on video container class
+  const subSizeClass =
+    subSize === 'small'
+      ? '[&_video::cue]:text-[12px]'
+      : subSize === 'large'
+      ? '[&_video::cue]:text-[20px]'
+      : '[&_video::cue]:text-[15px]';
+
   const handleLoadedMetadata = () => {
     const vid = videoRef.current;
     if (!vid) return;
@@ -125,8 +219,8 @@ export function YouTubePlayerOverlay({
       vid.currentTime = initialPositionSec;
     }
     vid.playbackRate = speed;
+    vid.volume = volume;
 
-    // Inspect browser-supported audioTracks if available
     const rawTracks = (vid as unknown as { audioTracks?: ArrayLike<BrowserAudioTrack> }).audioTracks;
     if (rawTracks && rawTracks.length > 0) {
       const list: BrowserAudioTrack[] = [];
@@ -146,6 +240,7 @@ export function YouTubePlayerOverlay({
   };
 
   const togglePlay = () => {
+    if (isLocked) return;
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
@@ -158,6 +253,7 @@ export function YouTubePlayerOverlay({
   };
 
   const seekBy = (delta: number) => {
+    if (isLocked) return;
     const vid = videoRef.current;
     if (!vid) return;
     const next = Math.max(0, Math.min(vid.duration || Infinity, vid.currentTime + delta));
@@ -168,7 +264,60 @@ export function YouTubePlayerOverlay({
     scheduleHide();
   };
 
+  const showGestureHud = (kind: 'brightness' | 'volume', value: number) => {
+    setGestureHud({ kind, value });
+    if (gestureTimerRef.current) window.clearTimeout(gestureTimerRef.current);
+    gestureTimerRef.current = window.setTimeout(() => setGestureHud(null), 900);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isLocked || activeMenu !== 'none') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width;
+    const side: 'left' | 'right' = relX < 0.5 ? 'left' : 'right';
+    dragStartRef.current = {
+      y: e.clientY,
+      side,
+      startVal: side === 'left' ? brightness : volume,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragStartRef.current;
+    if (!start || isLocked) return;
+    const dy = start.y - e.clientY;
+    if (!start.moved && Math.abs(dy) < 14) return;
+    start.moved = true;
+    const delta = dy / 220;
+    if (start.side === 'left') {
+      const next = Math.max(0.25, Math.min(1.4, start.startVal + delta));
+      setBrightness(next);
+      showGestureHud('brightness', Math.round((next / 1.4) * 100));
+    } else {
+      const next = Math.max(0, Math.min(1, start.startVal + delta));
+      setVolume(next);
+      if (videoRef.current) videoRef.current.volume = next;
+      showGestureHud('volume', Math.round(next * 100));
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (dragStartRef.current?.moved) {
+      window.setTimeout(() => {
+        dragStartRef.current = null;
+      }, 0);
+      return;
+    }
+    dragStartRef.current = null;
+  };
+
   const handleSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (dragStartRef.current?.moved) return;
+    if (isLocked) {
+      setControlsVisible((v) => !v);
+      return;
+    }
     if (activeMenu !== 'none') {
       setActiveMenu('none');
       return;
@@ -180,7 +329,7 @@ export function YouTubePlayerOverlay({
 
     if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 280) {
       lastTapRef.current = null;
-      seekBy(side === 'left' ? -10 : 10);
+      seekBy(side === 'left' ? -doubleTapSeekSec : doubleTapSeekSec);
       return;
     }
     lastTapRef.current = { time: now, side };
@@ -197,12 +346,13 @@ export function YouTubePlayerOverlay({
 
   const selectSubtitle = async (sub: StremioSubtitleTrack | null) => {
     setSubError(null);
-    if (activeSubBlobUrl) {
-      URL.revokeObjectURL(activeSubBlobUrl);
-      setActiveSubBlobUrl(null);
-    }
     if (!sub) {
       setSelectedSubId('off');
+      setRawVttText(null);
+      setActiveSubBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       setActiveMenu('none');
       return;
     }
@@ -219,9 +369,7 @@ export function YouTubePlayerOverlay({
         throw new Error(data.error || 'Subtitle unavailable.');
       }
       const vttText = await res.text();
-      const blob = new Blob([vttText], { type: 'text/vtt' });
-      const blobUrl = URL.createObjectURL(blob);
-      setActiveSubBlobUrl(blobUrl);
+      setRawVttText(vttText);
       setActiveMenu('none');
     } catch (err) {
       setSubError(err instanceof Error ? err.message : 'Subtitle track failed to load.');
@@ -267,8 +415,12 @@ export function YouTubePlayerOverlay({
     >
       {/* Video Surface */}
       <div
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onClick={handleSurfaceClick}
-        className="relative flex-1 bg-black flex items-center justify-center overflow-hidden"
+        className={`relative flex-1 bg-black flex items-center justify-center overflow-hidden touch-none ${subSizeClass}`}
       >
         <video
           ref={videoRef}
@@ -276,6 +428,7 @@ export function YouTubePlayerOverlay({
           playsInline
           crossOrigin="anonymous"
           className="w-full h-full object-contain bg-black"
+          style={{ filter: `brightness(${brightness})` }}
           onLoadedMetadata={handleLoadedMetadata}
           onPlay={() => {
             setIsPlaying(true);
@@ -295,16 +448,32 @@ export function YouTubePlayerOverlay({
             if (Math.floor(t) % 5 === 0) {
               onProgress(t, d);
             }
+            if (
+              hasNextEpisode &&
+              autoplayNext &&
+              !nextCancelled &&
+              nextCountdown === null &&
+              d > 40 &&
+              d - t <= 20
+            ) {
+              setNextCountdown(8);
+            }
           }}
           onEnded={() => {
             onProgress(0, duration);
-            onEnded();
+            if (hasNextEpisode && autoplayNext && !nextCancelled) {
+              setNextCountdown(8);
+            } else {
+              onEnded();
+            }
           }}
           onError={() => {
             setIsPlaying(false);
             setControlsVisible(true);
             setErrorText(
-              'This stream could not play inside the browser preview (codec, CORS, or broken HTTP link). On Android 12, Media3 ExoPlayer plays MKV/AC3/HLS debrid streams natively.'
+              autoExternalOnError
+                ? 'This stream could not play in the preview. On Android, "Auto-open external player on error" is ON, so Media3 hands this link straight to VLC / MX / mpv.'
+                : 'This stream could not play inside the browser preview (codec, CORS, or broken HTTP link). On Android 12, Media3 ExoPlayer plays MKV/AC3/HLS debrid streams natively.'
             );
           }}
         >
@@ -322,8 +491,88 @@ export function YouTubePlayerOverlay({
           </div>
         )}
 
+        {/* Vertical Swipe Brightness / Volume HUD */}
+        {gestureHud && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div className="px-3.5 py-2 rounded-lg bg-black/80 border border-white/10 text-white flex items-center gap-2 text-xs font-medium tabular-nums">
+              {gestureHud.kind === 'brightness' ? (
+                <Sun className="h-4 w-4 text-amber-300" />
+              ) : (
+                <Volume2 className="h-4 w-4 text-white" />
+              )}
+              <span>{gestureHud.value}%</span>
+            </div>
+          </div>
+        )}
+
+        {/* Locked State Unlock Button */}
+        {isLocked && controlsVisible && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsLocked(false);
+              setControlsVisible(true);
+              scheduleHide();
+            }}
+            aria-label="Unlock controls"
+            className="absolute left-3 top-1/2 -translate-y-1/2 px-3 py-2 rounded-lg bg-black/75 border border-white/20 text-white text-xs font-medium flex items-center gap-1.5 hover:bg-black/90 pointer-events-auto"
+          >
+            <Unlock className="h-3.5 w-3.5" />
+            Unlock
+          </button>
+        )}
+
+        {/* Next Episode Countdown Banner */}
+        {nextCountdown !== null && !errorText && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-3 bottom-16 z-20 max-w-[260px] rounded-xl bg-[#181818]/95 border border-white/15 p-3 space-y-2 shadow-xl pointer-events-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-white/60">
+                  Next episode in {nextCountdown}s
+                </p>
+                <p className="text-xs font-medium truncate">
+                  {nextEpisodeTitle || 'Next episode'}
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setNextCountdown(null);
+                  setNextCancelled(true);
+                }}
+                aria-label="Cancel autoplay"
+                className="h-6 w-6 rounded hover:bg-white/10 flex items-center justify-center shrink-0"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setNextCountdown(null);
+                  onNextEpisode();
+                }}
+                className="flex-1 h-7 rounded-md bg-[#FF0033] hover:bg-[#E0002D] text-[11px] font-semibold text-white"
+              >
+                Play now
+              </button>
+              <button
+                onClick={() => {
+                  setNextCountdown(null);
+                  setNextCancelled(true);
+                }}
+                className="h-7 px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-medium"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Controls Scrim */}
-        {(controlsVisible || errorText) && (
+        {!isLocked && (controlsVisible || errorText) && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/75 via-transparent to-black/85 pointer-events-none"
@@ -353,9 +602,21 @@ export function YouTubePlayerOverlay({
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
+                  onClick={() => {
+                    setActiveMenu('none');
+                    setIsLocked(true);
+                    setControlsVisible(true);
+                  }}
+                  aria-label="Lock screen controls"
+                  title="Lock screen"
+                  className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                >
+                  <Lock className="h-4 w-4" />
+                </button>
+                <button
                   onClick={() => setActiveMenu(activeMenu === 'subs' ? 'none' : 'subs')}
                   aria-label="Captions"
-                  title="YouTube CC button → Stremio addon subtitles"
+                  title="CC → Subtitles, size & sync delay"
                   className="relative h-9 w-9 rounded-full flex flex-col items-center justify-center hover:bg-white/15 transition-colors"
                 >
                   <Subtitles className="h-4.5 w-4.5" />
@@ -369,7 +630,7 @@ export function YouTubePlayerOverlay({
                   <button
                     onClick={() => setActiveMenu(activeMenu === 'settings' ? 'none' : 'settings')}
                     aria-label="Settings"
-                    title="YouTube Settings gear → Speed & Audio"
+                    title="Speed & Audio"
                     className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
                   >
                     <Settings className="h-4.5 w-4.5" />
@@ -399,8 +660,8 @@ export function YouTubePlayerOverlay({
             {!errorText && (
               <div className="flex items-center justify-center gap-7 pointer-events-auto">
                 <button
-                  onClick={() => seekBy(-10)}
-                  aria-label="Rewind 10 seconds"
+                  onClick={() => seekBy(-doubleTapSeekSec)}
+                  aria-label={`Rewind ${doubleTapSeekSec} seconds`}
                   className="h-11 w-11 rounded-full bg-black/45 flex items-center justify-center hover:bg-black/70 transition-colors"
                 >
                   <RotateCcw className="h-5 w-5" />
@@ -413,8 +674,8 @@ export function YouTubePlayerOverlay({
                   {isPlaying ? <Pause className="h-7 w-7 fill-white" /> : <Play className="h-7 w-7 fill-white ml-0.5" />}
                 </button>
                 <button
-                  onClick={() => seekBy(10)}
-                  aria-label="Forward 10 seconds"
+                  onClick={() => seekBy(doubleTapSeekSec)}
+                  aria-label={`Forward ${doubleTapSeekSec} seconds`}
                   className="h-11 w-11 rounded-full bg-black/45 flex items-center justify-center hover:bg-black/70 transition-colors"
                 >
                   <RotateCw className="h-5 w-5" />
@@ -505,11 +766,11 @@ export function YouTubePlayerOverlay({
       </div>
 
       {/* Bottom Sheet Submenus (Settings / Speed / Subtitles / Audio) */}
-      {activeMenu !== 'none' && (
-        <div className="border-t border-white/10 bg-[#181818] max-h-[45%] overflow-y-auto thin-scrollbar p-3 space-y-2 animate-sheet-up">
+      {activeMenu !== 'none' && !isLocked && (
+        <div className="border-t border-white/10 bg-[#181818] max-h-[50%] overflow-y-auto thin-scrollbar p-3 space-y-2 animate-sheet-up">
           {activeMenu === 'settings' && (
             <>
-              <p className="text-xs font-semibold text-white/80 px-1">Player settings (YouTube Gear)</p>
+              <p className="text-xs font-semibold text-white/80 px-1">Player settings</p>
               <button
                 onClick={() => setActiveMenu('subs')}
                 className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
@@ -579,6 +840,49 @@ export function YouTubePlayerOverlay({
                   <span className="text-[11px] text-white/50">Loading...</span>
                 )}
               </div>
+
+              {/* Subtitle Size & Sync Delay Controls */}
+              <div className="rounded-lg bg-white/5 border border-white/10 p-2.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/75">Text size</span>
+                  <div className="flex items-center gap-1">
+                    {(['small', 'normal', 'large'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        onClick={() => setSubSize(sz)}
+                        className={`px-2 py-1 rounded text-[10px] font-medium capitalize ${
+                          subSize === sz ? 'bg-[#FF0033] text-white' : 'bg-white/10 text-white/75 hover:bg-white/20'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-white/75">Sync delay</span>
+                  <div className="flex items-center gap-1.5 tabular-nums">
+                    <button
+                      onClick={() => setSubDelaySec((d) => Math.max(-2, Math.round((d - 0.5) * 10) / 10))}
+                      aria-label="Decrease subtitle delay"
+                      className="h-6 w-6 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="text-[11px] font-medium w-12 text-center">
+                      {subDelaySec > 0 ? `+${subDelaySec.toFixed(1)}s` : `${subDelaySec.toFixed(1)}s`}
+                    </span>
+                    <button
+                      onClick={() => setSubDelaySec((d) => Math.min(2, Math.round((d + 0.5) * 10) / 10))}
+                      aria-label="Increase subtitle delay"
+                      className="h-6 w-6 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {subError && <p className="text-[11px] text-[#FF6B63] px-1">{subError}</p>}
               <button
                 onClick={() => selectSubtitle(null)}
@@ -640,10 +944,10 @@ export function YouTubePlayerOverlay({
       {/* Below-player metadata strip */}
       <div className="px-3 py-2.5 bg-[#0F0F0F] border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-white/65">
         <span className="truncate">
-          {hostPlayerReuse ? 'YT Player · CC → Addon Subs' : 'Media3 Fallback'} · {stream.sourceLabel}
+          {hostPlayerReuse ? 'YT Player · Swipe L/R for bright/vol' : 'Media3 · Swipe L/R bright/vol'} · {stream.sourceLabel}
           {stream.sizeLabel ? ` · ${stream.sizeLabel}` : ''}
         </span>
-        <span className="shrink-0 tabular-nums">Progress saved locally</span>
+        <span className="shrink-0 tabular-nums">Seek ±{doubleTapSeekSec}s</span>
       </div>
     </div>
   );

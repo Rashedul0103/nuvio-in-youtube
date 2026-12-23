@@ -9,39 +9,39 @@ interface CompatibilityViewProps {
 const MATRIX_ROWS = [
   {
     officialPatch: 'Navigation bar (hide/reorder tabs, floating glass)',
+    logoSlot: { level: 'safe', note: 'Untouched — reuses existing top-left logo slot with zero visual change.' },
     topBar: { level: 'safe', note: 'Untouched — injects into top toolbar menu only.' },
     youMenu: { level: 'safe', note: 'Untouched — lives inside You menu list.' },
-    bottomSlot: { level: 'warn', note: 'Post-layout append needed to avoid index drift.' },
+  },
+  {
+    officialPatch: 'Custom branding (YouTube / Premium / custom logo)',
+    logoSlot: { level: 'safe', note: 'Brand-agnostic — keeps whichever logo Morphe displays and attaches click handler.' },
+    topBar: { level: 'safe', note: 'Zero overlap.' },
+    youMenu: { level: 'safe', note: 'Zero overlap.' },
   },
   {
     officialPatch: 'Hide Shorts / Hide Create button',
+    logoSlot: { level: 'safe', note: 'Zero overlap.' },
     topBar: { level: 'safe', note: 'Zero overlap.' },
     youMenu: { level: 'safe', note: 'Zero overlap.' },
-    bottomSlot: { level: 'warn', note: 'Hiding sibling tabs can shift position.' },
   },
   {
     officialPatch: 'SponsorBlock & Return YouTube Dislike',
+    logoSlot: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
     topBar: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
     youMenu: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
-    bottomSlot: { level: 'safe', note: 'Skips YT API calls on tubestream: IDs via guard.' },
   },
   {
     officialPatch: 'Theme / Dark AMOLED / Custom colors',
+    logoSlot: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
     topBar: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
     youMenu: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
-    bottomSlot: { level: 'safe', note: 'Reads yt_black1 / yt_white1 / yt_red_brand directly.' },
-  },
-  {
-    officialPatch: 'Captions (CC), Settings Gear & Video controls',
-    topBar: { level: 'safe', note: 'Reuses YouTube’s native CC & Gear buttons when active.' },
-    youMenu: { level: 'safe', note: 'Reuses YouTube’s native CC & Gear buttons when active.' },
-    bottomSlot: { level: 'safe', note: 'Reuses YouTube’s native CC & Gear buttons when active.' },
   },
   {
     officialPatch: 'GmsCore / MicroG support (non-rooted Vivo)',
-    topBar: { level: 'safe', note: 'Zero GMS / Media3 / Gson deps in lightweight mode.' },
-    youMenu: { level: 'safe', note: 'Zero GMS / Media3 / Gson deps in lightweight mode.' },
-    bottomSlot: { level: 'safe', note: 'Zero GMS / Media3 / Gson deps in lightweight mode.' },
+    logoSlot: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
+    topBar: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
+    youMenu: { level: 'safe', note: 'Zero GMS deps; runs cleanly on MicroG/GmsCore builds.' },
   },
 ];
 
@@ -76,11 +76,11 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
             Placement & official Morphe patch compatibility
           </h2>
           <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-2xl">
-            Official Morphe patches modify YouTube’s bottom navigation bar heavily across releases. Putting Stremio in the top toolbar gives one-tap access with the lowest risk of breaking your existing patches.
+            Official Morphe patches modify YouTube’s bottom navigation bar heavily across releases. Using the existing top-left logo slot keeps your YouTube, Premium, or custom logo completely unchanged while giving one-tap access with zero bar conflicts.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {(
             [
               {
@@ -100,12 +100,6 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
                 title: 'You menu entry',
                 verdict: 'Safest fallback',
                 desc: 'Adds a clean row inside the You/Library screen. Survives even aggressive top-bar and bottom-bar redesigns.',
-              },
-              {
-                id: 'bottom-slot' as const,
-                title: 'Bottom tab slot',
-                verdict: 'Higher clash risk',
-                desc: 'Appends a tab after YouTube creates its pivot bar. Requires testing after updates to official Hide/Reorder patches.',
               },
             ]
           ).map((opt) => {
@@ -140,9 +134,9 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
             <thead>
               <tr className="border-b border-neutral-200 dark:border-white/10 bg-neutral-50 dark:bg-[#161616] text-xs font-semibold text-neutral-700 dark:text-neutral-200">
                 <th className="py-3 px-4 w-[28%]">Official Morphe Patch</th>
+                <th className="py-3 px-4 w-[24%]">Top-left logo slot</th>
                 <th className="py-3 px-4 w-[24%]">Top bar icon</th>
                 <th className="py-3 px-4 w-[24%]">You menu entry</th>
-                <th className="py-3 px-4 w-[24%]">Bottom tab slot</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-200 dark:divide-white/10 bg-white dark:bg-[#121212]">
@@ -152,13 +146,13 @@ export function CompatibilityView({ config, onSelectPlacement }: CompatibilityVi
                     {row.officialPatch}
                   </td>
                   <td className="py-3.5 px-4 align-top">
+                    <StatusText level={row.logoSlot.level} note={row.logoSlot.note} />
+                  </td>
+                  <td className="py-3.5 px-4 align-top">
                     <StatusText level={row.topBar.level} note={row.topBar.note} />
                   </td>
                   <td className="py-3.5 px-4 align-top">
                     <StatusText level={row.youMenu.level} note={row.youMenu.note} />
-                  </td>
-                  <td className="py-3.5 px-4 align-top">
-                    <StatusText level={row.bottomSlot.level} note={row.bottomSlot.note} />
                   </td>
                 </tr>
               ))}

@@ -15,21 +15,22 @@ const KEYS = {
   watched: 'tubestream_stremio_watched_v1',
   config: 'tubestream_patch_config_v1',
   layout: 'tubestream_nuvio_layout_v1',
+  recentSearches: 'tubestream_recent_searches_v1',
   theme: 'tubestream_theme_v1',
 } as const;
 
 export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   shelfRows: 1,
-  showHeroRatings: true,
-  hideReleaseDates: false,
-  heroTrailerAutoplay: false,
-  heroStartWithSound: false,
+  autoRotateHero: true,
   hostTheme: 'youtube',
   posterSize: 'normal',
   hideWatched: false,
   autoplayNext: true,
   rememberProgress: true,
   streamSort: 'quality',
+  librarySort: 'recent',
+  doubleTapSeekSec: 10,
+  autoExternalOnError: false,
 };
 
 export const DEFAULT_PATCH_CONFIG: PatchConfig = {
@@ -108,8 +109,12 @@ export function saveWatchedIds(map: Record<string, boolean>): void {
 }
 
 export function loadPatchConfig(): PatchConfig {
-  const saved = readJson<Partial<PatchConfig>>(KEYS.config, {});
-  return { ...DEFAULT_PATCH_CONFIG, ...saved };
+  const saved = readJson<Partial<PatchConfig> & { placement?: string }>(KEYS.config, {});
+  const validPlacement =
+    saved.placement === 'logo-slot' || saved.placement === 'top-bar' || saved.placement === 'you-menu'
+      ? saved.placement
+      : 'logo-slot';
+  return { ...DEFAULT_PATCH_CONFIG, ...saved, placement: validPlacement };
 }
 
 export function savePatchConfig(config: PatchConfig): void {
@@ -118,11 +123,50 @@ export function savePatchConfig(config: PatchConfig): void {
 
 export function loadNuvioLayout(): NuvioLayoutPrefs {
   const saved = readJson<Partial<NuvioLayoutPrefs>>(KEYS.layout, {});
-  return { ...DEFAULT_NUVIO_LAYOUT, ...saved };
+  const seek = saved.doubleTapSeekSec;
+  const doubleTapSeekSec: 5 | 10 | 15 | 30 =
+    seek === 5 || seek === 10 || seek === 15 || seek === 30 ? seek : DEFAULT_NUVIO_LAYOUT.doubleTapSeekSec;
+  const librarySort =
+    saved.librarySort === 'recent' || saved.librarySort === 'title' || saved.librarySort === 'year'
+      ? saved.librarySort
+      : DEFAULT_NUVIO_LAYOUT.librarySort;
+  return {
+    shelfRows:
+      saved.shelfRows === 1 || saved.shelfRows === 2 || saved.shelfRows === 3 || saved.shelfRows === 4
+        ? saved.shelfRows
+        : DEFAULT_NUVIO_LAYOUT.shelfRows,
+    autoRotateHero:
+      typeof saved.autoRotateHero === 'boolean' ? saved.autoRotateHero : DEFAULT_NUVIO_LAYOUT.autoRotateHero,
+    hostTheme: saved.hostTheme ?? DEFAULT_NUVIO_LAYOUT.hostTheme,
+    posterSize: saved.posterSize === 'compact' ? 'compact' : 'normal',
+    hideWatched: typeof saved.hideWatched === 'boolean' ? saved.hideWatched : DEFAULT_NUVIO_LAYOUT.hideWatched,
+    autoplayNext: typeof saved.autoplayNext === 'boolean' ? saved.autoplayNext : DEFAULT_NUVIO_LAYOUT.autoplayNext,
+    rememberProgress:
+      typeof saved.rememberProgress === 'boolean' ? saved.rememberProgress : DEFAULT_NUVIO_LAYOUT.rememberProgress,
+    streamSort:
+      saved.streamSort === 'quality' || saved.streamSort === 'size' || saved.streamSort === 'addon'
+        ? saved.streamSort
+        : DEFAULT_NUVIO_LAYOUT.streamSort,
+    librarySort,
+    doubleTapSeekSec,
+    autoExternalOnError:
+      typeof saved.autoExternalOnError === 'boolean'
+        ? saved.autoExternalOnError
+        : DEFAULT_NUVIO_LAYOUT.autoExternalOnError,
+  };
 }
 
 export function saveNuvioLayout(prefs: NuvioLayoutPrefs): void {
   writeJson(KEYS.layout, prefs);
+}
+
+export function loadRecentSearches(): string[] {
+  const list = readJson<unknown>(KEYS.recentSearches, []);
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 10) : [];
+}
+
+export function saveRecentSearches(items: string[]): void {
+  writeJson(KEYS.recentSearches, items.slice(0, 10));
 }
 
 export function loadTheme(): 'dark' | 'light' {
