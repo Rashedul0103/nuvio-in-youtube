@@ -92,8 +92,11 @@ test('generated standalone ExoPlayer matches the optimized SurfaceView player', 
   assert.ok(player, 'YouTubeStyledPlayerActivity.java should be generated');
   assert.match(player.content, /new SurfaceView\(this\)/);
   assert.match(player.content, /DefaultLoadControl/);
-  assert.match(player.content, /setBufferDurationsMs\([\s\S]*?1_500,[\s\S]*?3_000/);
-  assert.match(player.content, /setTargetBufferBytes\(\(lowRamDevice \? 48 : 96\) \* 1024 \* 1024\)/);
+  assert.match(player.content, /int bufferForPlaybackMs = 1_500;/);
+  assert.match(player.content, /int bufferAfterRebufferMs = 3_000;/);
+  assert.match(player.content, /setBufferDurationsMs\(minBufferMs, maxBufferMs, bufferForPlaybackMs, bufferAfterRebufferMs\)/);
+  assert.match(player.content, /targetBufferBytes = \(lowRamDevice \? 48 : 96\) \* 1024 \* 1024;/);
+  assert.match(player.content, /\.setTargetBufferBytes\(targetBufferBytes\)/);
   assert.match(player.content, /setHandleAudioBecomingNoisy\(true\)/);
   assert.match(player.content, /syncUiTicker\(\)/);
   assert.match(player.content, /main\.postDelayed\(this, 15_000L\)/);

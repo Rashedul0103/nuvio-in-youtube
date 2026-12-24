@@ -333,6 +333,19 @@ public final class HostUiBridge {
         } catch (Throwable ignored) {}
     }
 
+    /** Applies a bounded native ripple clipped inside rectangular rows and cards. */
+    public static void applyBoundedRipple(View view) {
+        try {
+            view.setClickable(true);
+            TypedValue out = new TypedValue();
+            boolean found = view.getContext().getTheme()
+                .resolveAttribute(android.R.attr.selectableItemBackground, out, true);
+            if (found && out.resourceId != 0) {
+                view.setBackgroundResource(out.resourceId);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     /**
      * Creates a lightweight overlay icon button reusing YouTube's own drawable and ripple.
      * Falls back to a compact text label only if the host drawable was renamed in a new YT APK.

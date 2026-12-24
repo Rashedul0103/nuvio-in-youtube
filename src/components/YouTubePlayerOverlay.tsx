@@ -2,22 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   AudioLines,
   Check,
   ChevronRight,
   Copy,
+  ExternalLink,
+  Gauge,
+  ListVideo,
   Lock,
-  Maximize2,
-  Minimize2,
-  Minus,
   Pause,
   Play,
-  Plus,
   RotateCcw,
   RotateCw,
   Settings,
-  SkipForward,
-  SlidersHorizontal,
   Subtitles,
   Sun,
   Unlock,
@@ -34,7 +32,15 @@ interface BrowserAudioTrack {
   enabled: boolean;
 }
 
-type SubtitleSize = 'small' | 'normal' | 'large';
+type SubtitleSize = 'small' | 'normal' | 'large' | 'xlarge';
+type AspectMode = 'fit' | 'fill' | 'stretch';
+type DrawerMenu = 'none' | 'settings' | 'speed' | 'subs' | 'sub-style' | 'audio' | 'sources' | 'episodes' | 'aspect';
+
+interface PreviewEpisodeOption {
+  id: string;
+  label: string;
+  subtitle?: string;
+}
 
 interface YouTubePlayerOverlayProps {
   stream: ResolvedHttpStream;
@@ -51,6 +57,13 @@ interface YouTubePlayerOverlayProps {
   doubleTapSeekSec?: 5 | 10 | 15 | 30;
   autoplayNext?: boolean;
   autoExternalOnError?: boolean;
+  demoMode?: boolean;
+  demoBackdropUrl?: string;
+  availableStreams?: ResolvedHttpStream[];
+  episodes?: PreviewEpisodeOption[];
+  isLandscapeFrame?: boolean;
+  onSelectStream?: (stream: ResolvedHttpStream) => void;
+  onSelectEpisode?: (episode: PreviewEpisodeOption) => void;
   onProgress: (positionSec: number, durationSec: number) => void;
   onEnded: () => void;
   onNextEpisode: () => void;
@@ -58,35 +71,45 @@ interface YouTubePlayerOverlayProps {
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const ASPECT_LABELS: Record<AspectMode, string> = {
+  fit: 'Fit',
+  fill: 'Fill',
+  stretch: 'Stretch',
+};
+const SUB_SIZE_PX: Record<SubtitleSize, string> = {
+  small: '12px',
+  normal: '15px',
+  large: '19px',
+  xlarge: '23px',
+};
+const SUB_SIZE_LABELS: Record<SubtitleSize, string> = {
+  small: 'Small',
+  normal: 'Normal',
+  large: 'Large',
+  xlarge: 'Extra large',
+};
 
-function parseVttTime(ts: string): number {
-  const parts = ts.trim().split(':');
-  if (parts.length === 3) {
-    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2].replace(',', '.'));
-  }
-  if (parts.length === 2) {
-    return Number(parts[0]) * 60 + Number(parts[1].replace(',', '.'));
-  }
-  return 0;
-}
+const DEMO_DURATION_SEC = 2740; // 45:40
+const DEMO_AUDIO_TRACKS: BrowserAudioTrack[] = [
+  { id: 'eng', label: 'English · 5.1 Surround', language: 'eng', enabled: true },
+  { id: 'eng-st', label: 'English · Stereo', language: 'eng', enabled: false },
+  { id: 'spa', label: 'Spanish · 5.1', language: 'spa', enabled: false },
+  { id: 'jpn', label: 'Japanese · Original Stereo', language: 'jpn', enabled: false },
+];
+const DEMO_SUBTITLES: StremioSubtitleTrack[] = [
+  { id: 'demo-en', url: '#demo-en', lang: 'English', addonName: 'OpenSubtitles v3' },
+  { id: 'demo-en-hi', url: '#demo-en-hi', lang: 'English (HI)', addonName: 'Embedded' },
+  { id: 'demo-es', url: '#demo-es', lang: 'Spanish', addonName: 'OpenSubtitles v3' },
+];
+const DEMO_CUES = [
+  'We intercepted an unscheduled descent signal above the Pacific.',
+  'Telemetry is locked to Station Nine — switch to backup relay.',
+  'If that beacon is still transmitting, someone left the airlock open.',
+  'Hold altitude for thirty seconds. Confirming visual on the horizon.',
+];
 
-function formatVttTime(sec: number): string {
-  const clamped = Math.max(0, sec);
-  const h = Math.floor(clamped / 3600);
-  const m = Math.floor((clamped % 3600) / 60);
-  const s = clamped % 60;
-  const whole = Math.floor(s);
-  const ms = Math.round((s - whole) * 1000);
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
-}
-
-function shiftVttTimestamps(vtt: string, offsetSec: number): string {
-  if (!offsetSec) return vtt;
-  return vtt.replace(
-    /(\d{2}:\d{2}:\d{2}[.,]\d{3}|\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}[.,]\d{3}|\d{2}:\d{2}[.,]\d{3})/g,
-    (_, start: string, end: string) =>
-      `${formatVttTime(parseVttTime(start) + offsetSec)} --> ${formatVttTime(parseVttTime(end) + offsetSec)}`
-  );
+function formatSpeed(s: number): string {
+  return Number.isInteger(s) ? `${s}×` : `${s}×`;
 }
 
 export function YouTubePlayerOverlay({
@@ -99,11 +122,16 @@ export function YouTubePlayerOverlay({
   subtitlesLoading,
   hasNextEpisode,
   nextEpisodeTitle,
-  reuseHostOverlay = true,
-  hostPlayerReuse = true,
   doubleTapSeekSec = 10,
   autoplayNext = true,
   autoExternalOnError = false,
+  demoMode = false,
+  demoBackdropUrl = '/src/assets/images/streaming_welcome_backdrop_1797921152982.jpg',
+  availableStreams = [],
+  episodes = [],
+  isLandscapeFrame = false,
+  onSelectStream,
+  onSelectEpisode,
   onProgress,
   onEnded,
   onNextEpisode,
@@ -115,87 +143,95 @@ export function YouTubePlayerOverlay({
   const gestureTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
   const dragStartRef = useRef<{ y: number; side: 'left' | 'right'; startVal: number; moved: boolean } | null>(null);
+  const pinchStartRef = useRef<{ dist: number; applied: boolean } | null>(null);
+  const isPinchingRef = useRef(false);
+  const seekFeedbackTimerRef = useRef<number | null>(null);
   const lastProgressRef = useRef<{ videoId: string; second: number }>({ videoId, second: initialPositionSec });
   const onNextEpisodeRef = useRef(onNextEpisode);
   onNextEpisodeRef.current = onNextEpisode;
 
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(initialPositionSec);
-  const [duration, setDuration] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(demoMode);
+  const [currentTime, setCurrentTime] = useState(demoMode ? Math.max(initialPositionSec, 862) : initialPositionSec);
+  const [duration, setDuration] = useState(demoMode ? DEMO_DURATION_SEC : 0);
+  const [showRemaining, setShowRemaining] = useState(true);
   const [speed, setSpeed] = useState(1);
+  const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isLocked, setIsLocked] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const [activeMenu, setActiveMenu] = useState<'none' | 'settings' | 'speed' | 'subs' | 'audio'>('none');
+  const [activeMenu, setActiveMenu] = useState<DrawerMenu>('none');
   const [seekFeedback, setSeekFeedback] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
 
   const [brightness, setBrightness] = useState(1);
   const [volume, setVolume] = useState(1);
-  const [gestureHud, setGestureHud] = useState<{ kind: 'brightness' | 'volume'; value: number } | null>(null);
+  const [gestureHud, setGestureHud] = useState<{ kind: 'brightness' | 'volume' | 'info'; label: string } | null>(null);
 
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
   const [nextCancelled, setNextCancelled] = useState(false);
 
-  const [selectedSubId, setSelectedSubId] = useState<string>('off');
-  const [rawVttText, setRawVttText] = useState<string | null>(null);
-  const [subDelaySec, setSubDelaySec] = useState(0);
+  const [selectedSubId, setSelectedSubId] = useState<string>(demoMode ? 'demo-en' : 'off');
   const [subSize, setSubSize] = useState<SubtitleSize>('normal');
+  const [subBgBox, setSubBgBox] = useState(true);
   const [activeSubBlobUrl, setActiveSubBlobUrl] = useState<string | null>(null);
   const [subError, setSubError] = useState<string | null>(null);
   const [subLoadingOne, setSubLoadingOne] = useState(false);
-  const [audioTracks, setAudioTracks] = useState<BrowserAudioTrack[]>([]);
+  const [audioTracks, setAudioTracks] = useState<BrowserAudioTrack[]>(demoMode ? DEMO_AUDIO_TRACKS : []);
   const [selectedAudioIdx, setSelectedAudioIdx] = useState<number>(0);
+
+  const effectiveSubs = demoMode && addonSubtitles.length === 0 ? DEMO_SUBTITLES : addonSubtitles;
+  const effectiveStreams = availableStreams.length > 0 ? availableStreams : [stream];
 
   const scheduleHide = () => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    if (demoMode) return; // keep controls easy to inspect in preview mode
     hideTimerRef.current = window.setTimeout(() => {
       if (activeMenu === 'none') setControlsVisible(false);
-    }, 3200);
+    }, 3400);
   };
 
   useEffect(() => {
     setErrorText(null);
-    setSelectedSubId('off');
-    setRawVttText(null);
-    setActiveSubBlobUrl(null);
-    setSubDelaySec(0);
     setSubError(null);
     setNextCountdown(null);
     setNextCancelled(false);
-    setCurrentTime(initialPositionSec);
-    lastProgressRef.current = { videoId, second: initialPositionSec };
-  }, [stream.url, videoId, initialPositionSec]);
+    if (demoMode) {
+      setDuration(DEMO_DURATION_SEC);
+      setIsPlaying(true);
+      setAudioTracks(DEMO_AUDIO_TRACKS);
+      if (currentTime <= 0) setCurrentTime(862);
+    } else {
+      setSelectedSubId('off');
+      setActiveSubBlobUrl(null);
+      setCurrentTime(initialPositionSec);
+      lastProgressRef.current = { videoId, second: initialPositionSec };
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stream.url, videoId, demoMode]);
 
+  // Simulated clock for demo mode so timeline, remaining time, and cues animate live
   useEffect(() => {
-    if (!rawVttText) return;
-    const shifted = shiftVttTimestamps(rawVttText, subDelaySec);
-    const blob = new Blob([shifted], { type: 'text/vtt' });
-    const nextUrl = URL.createObjectURL(blob);
-    setActiveSubBlobUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return nextUrl;
-    });
-  }, [rawVttText, subDelaySec]);
+    if (!demoMode || !isPlaying || isLocked) return;
+    const id = window.setInterval(() => {
+      setCurrentTime((t) => {
+        const next = t + speed;
+        if (next >= DEMO_DURATION_SEC) return 0;
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [demoMode, isPlaying, isLocked, speed]);
 
   useEffect(() => {
     return () => {
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (gestureTimerRef.current) window.clearTimeout(gestureTimerRef.current);
+      if (seekFeedbackTimerRef.current) window.clearTimeout(seekFeedbackTimerRef.current);
       if (activeSubBlobUrl) URL.revokeObjectURL(activeSubBlobUrl);
     };
   }, [activeSubBlobUrl]);
 
-  useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
-
-  // Countdown tick when next-episode banner is visible
   useEffect(() => {
     if (nextCountdown === null) return;
     if (nextCountdown <= 0) {
@@ -207,13 +243,11 @@ export function YouTubePlayerOverlay({
     return () => window.clearTimeout(timer);
   }, [nextCountdown]);
 
-  // Apply subtitle cue sizing cleanly via dynamic style only on video container class
-  const subSizeClass =
-    subSize === 'small'
-      ? '[&_video::cue]:text-[12px]'
-      : subSize === 'large'
-      ? '[&_video::cue]:text-[20px]'
-      : '[&_video::cue]:text-[15px]';
+  const showInfoHud = (label: string) => {
+    setGestureHud({ kind: 'info', label });
+    if (gestureTimerRef.current) window.clearTimeout(gestureTimerRef.current);
+    gestureTimerRef.current = window.setTimeout(() => setGestureHud(null), 950);
+  };
 
   const handleLoadedMetadata = () => {
     const vid = videoRef.current;
@@ -245,9 +279,18 @@ export function YouTubePlayerOverlay({
 
   const togglePlay = () => {
     if (isLocked) return;
+    if (demoMode) {
+      setIsPlaying((p) => !p);
+      setControlsVisible(true);
+      return;
+    }
     const vid = videoRef.current;
     if (!vid) return;
-    if (vid.paused) {
+    if (vid.ended) {
+      vid.currentTime = 0;
+      setCurrentTime(0);
+      vid.play().catch(() => setErrorText('Browser could not start playback for this stream codec.'));
+    } else if (vid.paused) {
       vid.play().catch(() => setErrorText('Browser could not start playback for this stream codec.'));
     } else {
       vid.pause();
@@ -256,26 +299,93 @@ export function YouTubePlayerOverlay({
     scheduleHide();
   };
 
+  const flashSeekFeedback = (label: string) => {
+    setSeekFeedback(label);
+    if (seekFeedbackTimerRef.current) window.clearTimeout(seekFeedbackTimerRef.current);
+    seekFeedbackTimerRef.current = window.setTimeout(() => setSeekFeedback(null), 650);
+  };
+
   const seekBy = (delta: number) => {
     if (isLocked) return;
+    if (demoMode) {
+      setCurrentTime((t) => Math.max(0, Math.min(duration, t + delta)));
+      flashSeekFeedback(delta > 0 ? `+${delta}s` : `${delta}s`);
+      return;
+    }
     const vid = videoRef.current;
     if (!vid) return;
-    const next = Math.max(0, Math.min(vid.duration || Infinity, vid.currentTime + delta));
+    const maxDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration || 0;
+    const next = maxDur > 0 ? Math.max(0, Math.min(maxDur, vid.currentTime + delta)) : Math.max(0, vid.currentTime + delta);
     vid.currentTime = next;
     setCurrentTime(next);
-    setSeekFeedback(delta > 0 ? `+${delta}s` : `${delta}s`);
-    window.setTimeout(() => setSeekFeedback(null), 650);
+    flashSeekFeedback(delta > 0 ? `+${delta}s` : `${delta}s`);
     scheduleHide();
   };
 
   const showGestureHud = (kind: 'brightness' | 'volume', value: number) => {
-    setGestureHud({ kind, value });
+    setGestureHud({ kind, label: `${value}%` });
     if (gestureTimerRef.current) window.clearTimeout(gestureTimerRef.current);
     gestureTimerRef.current = window.setTimeout(() => setGestureHud(null), 900);
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const getTouchDistance = (touches: React.TouchList) => {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (isLocked || activeMenu !== 'none') return;
+    if (e.touches.length === 2) {
+      isPinchingRef.current = true;
+      dragStartRef.current = null;
+      const dist = getTouchDistance(e.touches);
+      pinchStartRef.current = dist > 10 ? { dist, applied: false } : null;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!isPinchingRef.current || e.touches.length !== 2 || !pinchStartRef.current || pinchStartRef.current.applied) {
+      return;
+    }
+    const ratio = getTouchDistance(e.touches) / pinchStartRef.current.dist;
+    if (ratio > 1.08 && aspectMode !== 'fill') {
+      setAspectMode('fill');
+      showInfoHud('Zoom · Fill');
+      pinchStartRef.current.applied = true;
+    } else if (ratio < 0.92 && aspectMode !== 'fit') {
+      setAspectMode('fit');
+      showInfoHud('Zoom · Fit');
+      pinchStartRef.current.applied = true;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchStartRef.current = null;
+      if (isPinchingRef.current) {
+        window.setTimeout(() => {
+          isPinchingRef.current = false;
+        }, 120);
+      }
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (isLocked || activeMenu !== 'none') return;
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    if (e.deltaY < 0 && aspectMode !== 'fill') {
+      setAspectMode('fill');
+      showInfoHud('Zoom · Fill');
+    } else if (e.deltaY > 0 && aspectMode !== 'fit') {
+      setAspectMode('fit');
+      showInfoHud('Zoom · Fit');
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isLocked || activeMenu !== 'none' || isPinchingRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / rect.width;
     const side: 'left' | 'right' = relX < 0.5 ? 'left' : 'right';
@@ -289,15 +399,15 @@ export function YouTubePlayerOverlay({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
-    if (!start || isLocked) return;
+    if (!start || isLocked || isPinchingRef.current) return;
     const dy = start.y - e.clientY;
     if (!start.moved && Math.abs(dy) < 14) return;
     start.moved = true;
     const delta = dy / 220;
     if (start.side === 'left') {
-      const next = Math.max(0.25, Math.min(1.4, start.startVal + delta));
+      const next = Math.max(0.25, Math.min(1.35, start.startVal + delta));
       setBrightness(next);
-      showGestureHud('brightness', Math.round((next / 1.4) * 100));
+      showGestureHud('brightness', Math.round((next / 1.35) * 100));
     } else {
       const next = Math.max(0, Math.min(1, start.startVal + delta));
       setVolume(next);
@@ -317,7 +427,7 @@ export function YouTubePlayerOverlay({
   };
 
   const handleSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (dragStartRef.current?.moved) return;
+    if (dragStartRef.current?.moved || isPinchingRef.current) return;
     if (isLocked) {
       setControlsVisible((v) => !v);
       return;
@@ -344,6 +454,7 @@ export function YouTubePlayerOverlay({
   const changeSpeed = (nextSpeed: number) => {
     setSpeed(nextSpeed);
     if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
+    showInfoHud(`Speed · ${formatSpeed(nextSpeed)}`);
     setActiveMenu('none');
     scheduleHide();
   };
@@ -352,11 +463,16 @@ export function YouTubePlayerOverlay({
     setSubError(null);
     if (!sub) {
       setSelectedSubId('off');
-      setRawVttText(null);
       setActiveSubBlobUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
+      setActiveMenu('none');
+      return;
+    }
+    if (demoMode || sub.url.startsWith('#demo')) {
+      setSelectedSubId(sub.id);
+      showInfoHud(`Subtitles · ${sub.lang}`);
       setActiveMenu('none');
       return;
     }
@@ -373,7 +489,12 @@ export function YouTubePlayerOverlay({
         throw new Error(data.error || 'Subtitle unavailable.');
       }
       const vttText = await res.text();
-      setRawVttText(vttText);
+      const blob = new Blob([vttText], { type: 'text/vtt' });
+      const nextUrl = URL.createObjectURL(blob);
+      setActiveSubBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
       setActiveMenu('none');
     } catch (err) {
       setSubError(err instanceof Error ? err.message : 'Subtitle track failed to load.');
@@ -383,134 +504,222 @@ export function YouTubePlayerOverlay({
   };
 
   const selectAudioTrack = (index: number) => {
-    const vid = videoRef.current;
-    const rawTracks = (vid as unknown as { audioTracks?: ArrayLike<BrowserAudioTrack> })?.audioTracks;
-    if (rawTracks) {
-      for (let i = 0; i < rawTracks.length; i += 1) {
-        rawTracks[i].enabled = i === index;
+    if (!demoMode) {
+      const vid = videoRef.current;
+      const rawTracks = (vid as unknown as { audioTracks?: ArrayLike<BrowserAudioTrack> })?.audioTracks;
+      if (rawTracks) {
+        for (let i = 0; i < rawTracks.length; i += 1) {
+          rawTracks[i].enabled = i === index;
+        }
       }
-      setSelectedAudioIdx(index);
     }
+    setSelectedAudioIdx(index);
+    const chosen = audioTracks[index];
+    if (chosen) showInfoHud(`Audio · ${chosen.label || chosen.language || `Track ${index + 1}`}`);
     setActiveMenu('none');
-  };
-
-  const toggleFullscreen = () => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else if (el.requestFullscreen) {
-      el.requestFullscreen().catch(() => {});
-    }
   };
 
   const copyStreamUrl = () => {
     navigator.clipboard?.writeText(stream.url).catch(() => {});
     setCopiedUrl(true);
+    showInfoHud('HTTP link copied');
     window.setTimeout(() => setCopiedUrl(false), 1800);
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const bufferedPct = Math.min(100, progressPct + (demoMode ? 14 : 6));
+  const objectFitClass =
+    aspectMode === 'fill' ? 'object-cover' : aspectMode === 'stretch' ? 'object-fill' : 'object-contain';
+  const activeDemoCue =
+    demoMode && selectedSubId !== 'off'
+      ? DEMO_CUES[Math.floor(currentTime / 7) % DEMO_CUES.length]
+      : null;
+
+  const subSizeClass =
+    subSize === 'small'
+      ? '[&_video::cue]:text-[12px]'
+      : subSize === 'large'
+      ? '[&_video::cue]:text-[19px]'
+      : subSize === 'xlarge'
+      ? '[&_video::cue]:text-[23px]'
+      : '[&_video::cue]:text-[15px]';
+
+  const drawerHeading =
+    activeMenu === 'settings'
+      ? 'Settings'
+      : activeMenu === 'sources'
+      ? 'Sources'
+      : activeMenu === 'audio'
+      ? 'Audio tracks'
+      : activeMenu === 'subs'
+      ? 'Subtitles'
+      : activeMenu === 'sub-style'
+      ? 'Subtitle appearance'
+      : activeMenu === 'episodes'
+      ? 'Episodes'
+      : activeMenu === 'speed'
+      ? 'Playback speed'
+      : activeMenu === 'aspect'
+      ? 'Aspect ratio'
+      : '';
+
+  const showDrawerBack = activeMenu === 'speed' || activeMenu === 'aspect' || activeMenu === 'sub-style';
+  const handleDrawerBack = () => {
+    if (activeMenu === 'sub-style') setActiveMenu('subs');
+    else setActiveMenu('settings');
+  };
 
   return (
     <div
       ref={containerRef}
-      className="absolute inset-0 z-50 flex flex-col bg-[#0F0F0F] text-[#F1F1F1] select-none"
+      className={`${
+        isLandscapeFrame ? 'relative w-full h-full' : 'absolute inset-0 z-50'
+      } flex flex-col bg-black text-white select-none overflow-hidden`}
     >
-      {/* Video Surface */}
+      {/* Full-bleed Cinema Stage (supports 2-finger pinch & Ctrl/Cmd-wheel zoom) */}
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onWheel={handleWheel}
         onClick={handleSurfaceClick}
         className={`relative flex-1 bg-black flex items-center justify-center overflow-hidden touch-none ${subSizeClass}`}
       >
-        <video
-          ref={videoRef}
-          src={stream.url}
-          playsInline
-          className="w-full h-full object-contain bg-black"
-          style={{ filter: `brightness(${brightness})` }}
-          onLoadedMetadata={handleLoadedMetadata}
-          onPlay={() => {
-            setIsPlaying(true);
-            scheduleHide();
-          }}
-          onPause={() => {
-            setIsPlaying(false);
-            if (videoRef.current) {
-              onProgress(videoRef.current.currentTime, videoRef.current.duration || duration);
-            }
-          }}
-          onTimeUpdate={() => {
-            if (!videoRef.current) return;
-            const t = videoRef.current.currentTime;
-            const d = videoRef.current.duration || duration;
-            setCurrentTime(t);
-            const checkpoint = lastProgressRef.current;
-            const movedBackwards = checkpoint.videoId !== videoId || t < checkpoint.second - 1;
-            if (movedBackwards || t - checkpoint.second >= 5) {
-              lastProgressRef.current = { videoId, second: t };
-              onProgress(t, d);
-            }
-            if (
-              hasNextEpisode &&
-              autoplayNext &&
-              !nextCancelled &&
-              nextCountdown === null &&
-              d > 40 &&
-              d - t <= 20
-            ) {
-              setNextCountdown(8);
-            }
-          }}
-          onEnded={() => {
-            onProgress(0, duration);
-            onEnded();
-            if (hasNextEpisode && autoplayNext && !nextCancelled) {
-              setNextCountdown(8);
-            }
-          }}
-          onError={() => {
-            setIsPlaying(false);
-            setControlsVisible(true);
-            setErrorText(
-              autoExternalOnError
-                ? 'This stream could not play in the preview. On Android, "Auto-open external player on error" is ON, so Media3 hands this link straight to VLC / MX / mpv.'
-                : 'This stream could not play inside the browser preview (codec, CORS, or broken HTTP link). On Android 12, Media3 ExoPlayer plays MKV/AC3/HLS debrid streams natively.'
-            );
-          }}
-        >
-          {activeSubBlobUrl && (
-            <track kind="subtitles" src={activeSubBlobUrl} default label={selectedSubId} />
-          )}
-        </video>
+        {demoMode ? (
+          <img
+            src={demoBackdropUrl}
+            alt={title}
+            referrerPolicy="no-referrer"
+            className={`w-full h-full ${objectFitClass} transition-transform duration-1000 ${
+              isPlaying ? 'scale-[1.03]' : 'scale-100'
+            }`}
+            style={{ filter: `brightness(${Math.min(1.15, brightness * 0.88)})` }}
+          />
+        ) : (
+          <video
+            ref={videoRef}
+            src={stream.url}
+            playsInline
+            className={`w-full h-full ${objectFitClass} bg-black`}
+            style={{ filter: `brightness(${brightness})` }}
+            onLoadedMetadata={handleLoadedMetadata}
+            onWaiting={() => setIsBuffering(true)}
+            onPlaying={() => setIsBuffering(false)}
+            onCanPlay={() => setIsBuffering(false)}
+            onPlay={() => {
+              setIsPlaying(true);
+              scheduleHide();
+            }}
+            onPause={() => {
+              setIsPlaying(false);
+              if (videoRef.current) {
+                onProgress(videoRef.current.currentTime, videoRef.current.duration || duration);
+              }
+            }}
+            onTimeUpdate={() => {
+              if (!videoRef.current) return;
+              const t = videoRef.current.currentTime;
+              const d = videoRef.current.duration || duration;
+              setCurrentTime(t);
+              const checkpoint = lastProgressRef.current;
+              const movedBackwards = checkpoint.videoId !== videoId || t < checkpoint.second - 1;
+              if (movedBackwards || t - checkpoint.second >= 5) {
+                lastProgressRef.current = { videoId, second: t };
+                onProgress(t, d);
+              }
+              if (
+                hasNextEpisode &&
+                autoplayNext &&
+                !nextCancelled &&
+                nextCountdown === null &&
+                d > 40 &&
+                d - t <= 20
+              ) {
+                setNextCountdown(8);
+              }
+            }}
+            onEnded={() => {
+              onProgress(0, duration);
+              onEnded();
+              if (hasNextEpisode && autoplayNext && !nextCancelled) {
+                setNextCountdown(8);
+              }
+            }}
+            onError={() => {
+              setIsPlaying(false);
+              setIsBuffering(false);
+              setControlsVisible(true);
+              setErrorText(
+                autoExternalOnError
+                  ? 'This stream could not play in the preview. On Android, "Auto-open external player on error" is ON, so Media3 hands this link straight to VLC / MX / mpv.'
+                  : 'This stream could not play inside the browser preview (codec, CORS, or broken HTTP link). On Android 12, Media3 ExoPlayer plays MKV/AC3/HLS debrid streams natively.'
+              );
+            }}
+          >
+            {activeSubBlobUrl && (
+              <track kind="subtitles" src={activeSubBlobUrl} default label={selectedSubId} />
+            )}
+          </video>
+        )}
+
+        {/* Demo Subtitle Cue Overlay (Mirrors Android TextView subtitle layer) */}
+        {activeDemoCue && !errorText && (
+          <div
+            className={`pointer-events-none absolute inset-x-6 flex justify-center transition-all duration-200 ${
+              controlsVisible && !isLocked
+                ? isLandscapeFrame
+                  ? 'bottom-[104px]'
+                  : 'bottom-[116px]'
+                : 'bottom-6'
+            }`}
+          >
+            <p
+              className={`max-w-[82%] text-center leading-snug text-white ${
+                subBgBox ? 'px-3.5 py-1.5 rounded-md bg-black/65' : ''
+              }`}
+              style={{
+                fontSize: SUB_SIZE_PX[subSize],
+                textShadow: '0 2px 6px rgba(0,0,0,0.92)',
+              }}
+            >
+              {activeDemoCue}
+            </p>
+          </div>
+        )}
+
+        {/* Buffering Spinner */}
+        {isBuffering && !errorText && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div className="h-11 w-11 rounded-full border-2 border-white/25 border-t-white animate-spin" />
+          </div>
+        )}
 
         {/* Double-tap Seek Flash */}
         {seekFeedback && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="px-4 py-2 rounded-full bg-black/75 text-white text-sm font-medium tabular-nums">
+            <div className="px-4 py-2 rounded-2xl bg-[#0E1016]/85 border border-white/15 text-white text-sm font-semibold tabular-nums">
               {seekFeedback}
             </div>
           </div>
         )}
 
-        {/* Vertical Swipe Brightness / Volume HUD */}
+        {/* Brightness / Volume / Info Glass HUD */}
         {gestureHud && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="px-3.5 py-2 rounded-lg bg-black/80 border border-white/10 text-white flex items-center gap-2 text-xs font-medium tabular-nums">
-              {gestureHud.kind === 'brightness' ? (
-                <Sun className="h-4 w-4 text-amber-300" />
-              ) : (
-                <Volume2 className="h-4 w-4 text-white" />
-              )}
-              <span>{gestureHud.value}%</span>
+          <div className="pointer-events-none absolute top-14 inset-x-0 flex justify-center z-30">
+            <div className="px-3.5 py-1.5 rounded-xl bg-[#0E1016]/88 border border-white/15 text-white flex items-center gap-2 text-xs font-medium tabular-nums">
+              {gestureHud.kind === 'brightness' && <Sun className="h-3.5 w-3.5 text-amber-300" />}
+              {gestureHud.kind === 'volume' && <Volume2 className="h-3.5 w-3.5 text-white" />}
+              <span>{gestureHud.label}</span>
             </div>
           </div>
         )}
 
-        {/* Locked State Unlock Button */}
+        {/* Locked State Floating Unlock Control */}
         {isLocked && controlsVisible && (
           <button
             onClick={(e) => {
@@ -520,92 +729,81 @@ export function YouTubePlayerOverlay({
               scheduleHide();
             }}
             aria-label="Unlock controls"
-            className="absolute left-3 top-1/2 -translate-y-1/2 px-3 py-2 rounded-lg bg-black/75 border border-white/20 text-white text-xs font-medium flex items-center gap-1.5 hover:bg-black/90 pointer-events-auto"
+            className="absolute bottom-7 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-[#101218]/90 border border-white/20 text-white text-xs font-semibold flex items-center gap-2 hover:bg-[#101218] pointer-events-auto"
           >
             <Unlock className="h-3.5 w-3.5" />
-            Unlock
+            Tap to unlock controls
           </button>
         )}
 
-        {/* Next Episode Countdown Banner */}
+        {/* Nuvio Next Episode Glass Card */}
         {nextCountdown !== null && !errorText && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-3 bottom-16 z-20 max-w-[260px] rounded-xl bg-[#181818]/95 border border-white/15 p-3 space-y-2 shadow-xl pointer-events-auto"
+            className="absolute right-4 bottom-[104px] z-20 max-w-[280px] rounded-2xl bg-[#0E1016]/92 backdrop-blur-md border border-white/15 px-4 py-3 flex items-center gap-3 shadow-2xl pointer-events-auto"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-wider text-white/60">
-                  Next episode in {nextCountdown}s
-                </p>
-                <p className="text-xs font-medium truncate">
-                  {nextEpisodeTitle || 'Next episode'}
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setNextCountdown(null);
-                  setNextCancelled(true);
-                }}
-                aria-label="Cancel autoplay"
-                className="h-6 w-6 rounded hover:bg-white/10 flex items-center justify-center shrink-0"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold text-white tabular-nums">
+                Next episode in {nextCountdown}s
+              </p>
+              <p className="text-[11px] text-[#B8BECA] truncate">
+                {nextEpisodeTitle || 'Up next'}
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => {
-                  setNextCountdown(null);
-                  onNextEpisode();
-                }}
-                className="flex-1 h-7 rounded-md bg-[#FF0033] hover:bg-[#E0002D] text-[11px] font-semibold text-white"
-              >
-                Play now
-              </button>
-              <button
-                onClick={() => {
-                  setNextCountdown(null);
-                  setNextCancelled(true);
-                }}
-                className="h-7 px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-medium"
-              >
-                Cancel
-              </button>
-            </div>
+            <button
+              onClick={() => {
+                setNextCountdown(null);
+                setNextCancelled(true);
+              }}
+              className="text-[11px] font-medium text-[#B8BECA] hover:text-white px-1.5 py-1"
+            >
+              Dismiss
+            </button>
+            <button
+              onClick={() => {
+                setNextCountdown(null);
+                onNextEpisode();
+              }}
+              className="h-8 px-3 rounded-lg bg-white hover:bg-white/90 text-[11px] font-semibold text-[#0B0D12] whitespace-nowrap"
+            >
+              Play now
+            </button>
           </div>
         )}
 
-        {/* Controls Scrim */}
+        {/* Nuvio Controls Overlay (Soft Gradients, Borderless Center Cluster, Bottom Dock) */}
         {!isLocked && (controlsVisible || errorText) && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/75 via-transparent to-black/85 pointer-events-none"
+            className="absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/80 via-transparent to-black/90 pointer-events-none"
           >
             {/* Top Bar */}
-            <div className="flex items-center justify-between gap-2 px-3 py-2.5 pointer-events-auto">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center justify-between gap-2 px-3 sm:px-4 pt-3 pb-4 pointer-events-auto">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   onClick={() => {
-                    if (videoRef.current) {
+                    if (!demoMode && videoRef.current) {
                       onProgress(videoRef.current.currentTime, videoRef.current.duration || duration);
                     }
                     onClose();
                   }}
                   aria-label="Close player"
-                  className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors shrink-0"
+                  className="h-9 w-9 rounded-full bg-[#101218]/60 border border-white/15 flex items-center justify-center hover:bg-white/15 transition-colors shrink-0"
                 >
-                  <ArrowLeft className="h-5 w-5" />
+                  <ArrowLeft className="h-4.5 w-4.5" />
                 </button>
                 <div className="min-w-0">
-                  <p className="text-[13px] font-medium truncate">{title}</p>
-                  <p className="text-[11px] text-white/70 truncate">
+                  <p className="text-[14px] sm:text-[15px] font-semibold tracking-tight truncate">
+                    {title}
+                  </p>
+                  <p className="text-[11px] text-[#C4C8D4] truncate">
                     {subtitleLabel ? `${subtitleLabel} · ` : ''}
-                    {stream.addonName} · {stream.quality}
+                    {stream.quality} · {stream.addonName}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-0.5 shrink-0">
+
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => {
                     setActiveMenu('none');
@@ -614,112 +812,74 @@ export function YouTubePlayerOverlay({
                   }}
                   aria-label="Lock screen controls"
                   title="Lock screen"
-                  className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
+                  className="h-9 w-9 rounded-full bg-[#101218]/60 border border-white/15 flex items-center justify-center hover:bg-white/15 transition-colors"
                 >
                   <Lock className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => setActiveMenu(activeMenu === 'subs' ? 'none' : 'subs')}
-                  aria-label="Captions"
-                  title="CC → Subtitles, size & sync delay"
-                  className="relative h-9 w-9 rounded-full flex flex-col items-center justify-center hover:bg-white/15 transition-colors"
+                  onClick={() => setActiveMenu(activeMenu === 'settings' ? 'none' : 'settings')}
+                  aria-label="Player settings"
+                  title="Player settings"
+                  className="h-9 w-9 rounded-full bg-[#101218]/60 border border-white/15 flex items-center justify-center hover:bg-white/15 transition-colors"
                 >
-                  <Subtitles className="h-4.5 w-4.5" />
-                  <span
-                    className={`absolute bottom-1.5 w-5 h-[2.5px] rounded-full transition-colors ${
-                      selectedSubId !== 'off' ? 'bg-[#FF0033]' : 'bg-transparent'
-                    }`}
-                  />
+                  <Settings className="h-4 w-4" />
                 </button>
-                {reuseHostOverlay ? (
-                  <button
-                    onClick={() => setActiveMenu(activeMenu === 'settings' ? 'none' : 'settings')}
-                    aria-label="Settings"
-                    title="Speed & Audio"
-                    className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                  >
-                    <Settings className="h-4.5 w-4.5" />
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      onClick={() => setActiveMenu(activeMenu === 'audio' ? 'none' : 'audio')}
-                      aria-label="Audio tracks"
-                      className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                    >
-                      <AudioLines className="h-4.5 w-4.5" />
-                    </button>
-                    <button
-                      onClick={() => setActiveMenu(activeMenu === 'speed' ? 'none' : 'speed')}
-                      aria-label="Playback speed"
-                      className="h-9 w-9 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors"
-                    >
-                      <SlidersHorizontal className="h-4 w-4" />
-                    </button>
-                  </>
-                )}
               </div>
             </div>
 
-            {/* Center Transport Controls */}
+            {/* Center Transport Cluster — Pure Nuvio Glass + Hero White Play/Pause */}
             {!errorText && (
-              <div className="flex items-center justify-center gap-7 pointer-events-auto">
+              <div className="flex items-center justify-center gap-5 sm:gap-7 pointer-events-auto">
                 <button
                   onClick={() => seekBy(-doubleTapSeekSec)}
                   aria-label={`Rewind ${doubleTapSeekSec} seconds`}
-                  className="h-11 w-11 rounded-full bg-black/45 flex items-center justify-center hover:bg-black/70 transition-colors"
+                  className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-[#101218]/60 border border-white/20 backdrop-blur-sm flex flex-col items-center justify-center hover:bg-white/15 active:scale-95 transition-all"
                 >
-                  <RotateCcw className="h-5 w-5" />
+                  <RotateCcw className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
+                  <span className="text-[8px] font-semibold -mt-0.5 tabular-nums">{doubleTapSeekSec}</span>
                 </button>
+
                 <button
                   onClick={togglePlay}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="h-14 w-14 rounded-full bg-black/60 flex items-center justify-center hover:bg-black/80 transition-colors"
+                  className="h-[60px] w-[60px] sm:h-16 sm:w-16 rounded-full bg-white/95 text-[#0B0D12] shadow-[0_8px_30px_rgba(0,0,0,0.55)] flex items-center justify-center hover:bg-white active:scale-95 transition-all"
                 >
-                  {isPlaying ? <Pause className="h-7 w-7 fill-white" /> : <Play className="h-7 w-7 fill-white ml-0.5" />}
+                  {isPlaying ? (
+                    <Pause className="h-6.5 w-6.5 fill-[#0B0D12]" />
+                  ) : (
+                    <Play className="h-6.5 w-6.5 fill-[#0B0D12] ml-0.5" />
+                  )}
                 </button>
+
                 <button
                   onClick={() => seekBy(doubleTapSeekSec)}
                   aria-label={`Forward ${doubleTapSeekSec} seconds`}
-                  className="h-11 w-11 rounded-full bg-black/45 flex items-center justify-center hover:bg-black/70 transition-colors"
+                  className="h-11 w-11 sm:h-12 sm:w-12 rounded-full bg-[#101218]/60 border border-white/20 backdrop-blur-sm flex flex-col items-center justify-center hover:bg-white/15 active:scale-95 transition-all"
                 >
-                  <RotateCw className="h-5 w-5" />
+                  <RotateCw className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
+                  <span className="text-[8px] font-semibold -mt-0.5 tabular-nums">{doubleTapSeekSec}</span>
                 </button>
               </div>
             )}
 
-            {/* Bottom Scrubber & Next Episode */}
-            <div className="px-3 pb-3 pt-2 pointer-events-auto space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/85 tabular-nums">
-                <span>
-                  {formatTimeSec(currentTime)} <span className="text-white/50">/ {formatTimeSec(duration)}</span>
-                </span>
-                <div className="flex items-center gap-2">
-                  {hasNextEpisode && (
-                    <button
-                      onClick={onNextEpisode}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-[11px] font-medium whitespace-nowrap transition-colors"
-                      title={nextEpisodeTitle}
-                    >
-                      <SkipForward className="h-3.5 w-3.5" />
-                      Next ep
-                    </button>
-                  )}
-                  <span className="text-white/65">{speed}×</span>
-                  <button
-                    onClick={toggleFullscreen}
-                    aria-label="Toggle fullscreen"
-                    className="h-7 w-7 flex items-center justify-center rounded hover:bg-white/15 transition-colors"
-                  >
-                    {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                  </button>
+            {/* Bottom Nuvio Cinema Dock */}
+            <div className="px-3.5 sm:px-5 pb-2.5 pt-3 pointer-events-auto space-y-1.5">
+              {/* Crisp White Seekbar */}
+              <div className="group relative h-5 flex items-center">
+                <div className="relative w-full h-[3.5px] group-hover:h-[5px] rounded-full bg-white/22 overflow-hidden transition-all">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white/35"
+                    style={{ width: `${bufferedPct}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 bg-white"
+                    style={{ width: `${progressPct}%` }}
+                  />
                 </div>
-              </div>
-
-              <div className="relative h-5 flex items-center">
-                <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden">
-                  <div className="h-full bg-[#FF0033]" style={{ width: `${progressPct}%` }} />
-                </div>
+                <div
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-3.5 w-3.5 rounded-full bg-white shadow-md"
+                  style={{ left: `${progressPct}%` }}
+                />
                 <input
                   type="range"
                   min={0}
@@ -728,231 +888,414 @@ export function YouTubePlayerOverlay({
                   value={Math.min(currentTime, duration || 1)}
                   onChange={(e) => {
                     const val = Number(e.target.value);
-                    if (videoRef.current) videoRef.current.currentTime = val;
+                    if (!demoMode && videoRef.current) videoRef.current.currentTime = val;
                     setCurrentTime(val);
                   }}
                   aria-label="Seek timeline"
                   className="absolute inset-0 w-full opacity-0 cursor-pointer"
                 />
               </div>
+
+              {/* Elapsed / Remaining Timecodes */}
+              <div className="flex items-center justify-between text-[11.5px] font-medium tabular-nums px-0.5">
+                <span className="text-white">{formatTimeSec(currentTime)}</span>
+                <button
+                  onClick={() => setShowRemaining((r) => !r)}
+                  className="text-[#C4C8D4] hover:text-white transition-colors"
+                  title="Toggle remaining / total duration"
+                >
+                  {duration > 0
+                    ? showRemaining
+                      ? `-${formatTimeSec(Math.max(0, duration - currentTime))}`
+                      : formatTimeSec(duration)
+                    : '--:--'}
+                </button>
+              </div>
+
+              {/* Quick Action Dock */}
+              <div className="grid grid-flow-col auto-cols-fr gap-1 pt-0.5">
+                <button
+                  onClick={() => setActiveMenu(activeMenu === 'sources' ? 'none' : 'sources')}
+                  className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
+                >
+                  <ArrowLeftRight className="h-4 w-4 text-white" />
+                  <span className="text-[10px] text-[#C4C8D4] whitespace-nowrap">Sources</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveMenu(activeMenu === 'audio' ? 'none' : 'audio')}
+                  className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
+                >
+                  <AudioLines className="h-4 w-4 text-white" />
+                  <span className="text-[10px] text-[#C4C8D4] whitespace-nowrap">Audio</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveMenu(activeMenu === 'subs' ? 'none' : 'subs')}
+                  className="relative flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
+                >
+                  <Subtitles className="h-4 w-4 text-white" />
+                  <span className="text-[10px] text-[#C4C8D4] whitespace-nowrap">Subtitles</span>
+                  <span
+                    className={`absolute bottom-0.5 w-3.5 h-[2px] rounded-full transition-opacity ${
+                      selectedSubId !== 'off' ? 'bg-white opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                </button>
+
+                {(episodes.length > 0 || demoMode) && (
+                  <button
+                    onClick={() => setActiveMenu(activeMenu === 'episodes' ? 'none' : 'episodes')}
+                    className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
+                  >
+                    <ListVideo className="h-4 w-4 text-white" />
+                    <span className="text-[10px] text-[#C4C8D4] whitespace-nowrap">Episodes</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={() => setActiveMenu(activeMenu === 'speed' ? 'none' : 'speed')}
+                  className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
+                >
+                  <Gauge className="h-4 w-4 text-white" />
+                  <span className="text-[10px] text-[#C4C8D4] tabular-nums whitespace-nowrap">
+                    {formatSpeed(speed)}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* Graceful Error Card (Never Crashes Host) */}
+        {/* Nuvio Dark Error Overlay */}
         {errorText && (
-          <div className="absolute inset-0 flex items-center justify-center p-5 bg-black/80 pointer-events-auto">
-            <div className="w-full max-w-[320px] rounded-xl bg-[#1F1F1F] border border-white/10 p-4 space-y-3 text-left">
+          <div className="absolute inset-0 flex items-center justify-center p-5 bg-black/82 pointer-events-auto">
+            <div className="w-full max-w-[360px] rounded-2xl bg-[#12141A] border border-white/15 p-5 space-y-3 text-left shadow-2xl">
               <div className="flex items-start gap-2.5">
-                <AlertTriangle className="h-5 w-5 text-[#FF4E45] shrink-0 mt-0.5" />
+                <AlertTriangle className="h-5 w-5 text-white/90 shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="text-sm font-semibold">Stream unavailable in preview</p>
-                  <p className="text-xs text-white/70 leading-relaxed">{errorText}</p>
+                  <p className="text-[15px] font-semibold">Playback unavailable</p>
+                  <p className="text-xs text-[#B8BECA] leading-relaxed">{errorText}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   onClick={copyStreamUrl}
-                  className="flex-1 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-9 px-3.5 rounded-lg bg-white/10 border border-white/15 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 transition-colors"
                 >
                   {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedUrl ? 'Copied' : 'Copy HTTP link'}
+                  {copiedUrl ? 'Copied' : 'Copy link'}
                 </button>
                 <button
                   onClick={onClose}
-                  className="h-9 px-3.5 rounded-lg bg-[#FF0033] hover:bg-[#E0002D] text-xs font-medium text-white transition-colors"
+                  className="h-9 px-4 rounded-lg bg-white hover:bg-white/90 text-xs font-semibold text-[#0B0D12] transition-colors"
                 >
-                  Back
+                  Close
                 </button>
               </div>
             </div>
           </div>
         )}
-      </div>
 
-      {/* Bottom Sheet Submenus (Settings / Speed / Subtitles / Audio) */}
-      {activeMenu !== 'none' && !isLocked && (
-        <div className="border-t border-white/10 bg-[#181818] max-h-[50%] overflow-y-auto thin-scrollbar p-3 space-y-2 animate-sheet-up">
-          {activeMenu === 'settings' && (
-            <>
-              <p className="text-xs font-semibold text-white/80 px-1">Player settings</p>
-              <button
-                onClick={() => setActiveMenu('subs')}
-                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Subtitles className="h-4 w-4 text-white/75" />
-                  <span>Captions</span>
-                </span>
-                <span className="flex items-center gap-1 text-white/55">
-                  {selectedSubId === 'off' ? 'Off' : 'Addon track'}
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </span>
-              </button>
-              <button
-                onClick={() => setActiveMenu('speed')}
-                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
-              >
-                <span className="flex items-center gap-2.5">
-                  <SlidersHorizontal className="h-4 w-4 text-white/75" />
-                  <span>Playback speed</span>
-                </span>
-                <span className="flex items-center gap-1 text-white/55 tabular-nums">
-                  {speed === 1 ? 'Normal' : `${speed}×`}
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </span>
-              </button>
-              <button
-                onClick={() => setActiveMenu('audio')}
-                className="w-full px-2.5 py-2.5 rounded-lg hover:bg-white/8 text-xs flex items-center justify-between"
-              >
-                <span className="flex items-center gap-2.5">
-                  <AudioLines className="h-4 w-4 text-white/75" />
-                  <span>Audio track</span>
-                </span>
-                <span className="flex items-center gap-1 text-white/55">
-                  {audioTracks.length > 0 ? `${audioTracks.length} tracks` : 'Default'}
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </span>
-              </button>
-            </>
-          )}
-
-          {activeMenu === 'speed' && (
-            <>
-              <p className="text-xs font-semibold text-white/80 px-1">Playback speed</p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {SPEED_OPTIONS.map((opt) => (
+        {/* Nuvio Right-Side Translucent Glass Drawer */}
+        {activeMenu !== 'none' && !isLocked && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveMenu('none');
+            }}
+            className="absolute inset-0 z-30 bg-black/50 flex justify-end pointer-events-auto"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`h-full ${
+                isLandscapeFrame ? 'w-[300px] sm:w-[320px]' : 'w-[82%] max-w-[300px]'
+              } bg-[#0D0F14]/95 backdrop-blur-md border-l border-white/12 flex flex-col shadow-2xl`}
+            >
+              {/* Drawer Header */}
+              <div className="px-4 py-3.5 border-b border-white/10 flex items-center gap-2">
+                {showDrawerBack && (
                   <button
-                    key={opt}
-                    onClick={() => changeSpeed(opt)}
-                    className={`h-9 rounded-lg text-xs font-medium tabular-nums transition-colors ${
-                      speed === opt ? 'bg-[#FF0033] text-white' : 'bg-white/8 text-white/85 hover:bg-white/15'
-                    }`}
+                    onClick={handleDrawerBack}
+                    aria-label="Back"
+                    className="h-8 w-8 rounded-full flex items-center justify-center hover:bg-white/10"
                   >
-                    {opt}×
+                    <ArrowLeft className="h-4 w-4" />
                   </button>
-                ))}
-              </div>
-            </>
-          )}
-
-          {activeMenu === 'subs' && (
-            <>
-              <div className="flex items-center justify-between px-1">
-                <p className="text-xs font-semibold text-white/80">Subtitles</p>
-                {(subtitlesLoading || subLoadingOne) && (
-                  <span className="text-[11px] text-white/50">Loading...</span>
                 )}
+                <p className="text-[15px] font-semibold flex-1 truncate">{drawerHeading}</p>
+                <button
+                  onClick={() => setActiveMenu('none')}
+                  aria-label="Close panel"
+                  className="h-8 w-8 rounded-full bg-white/8 hover:bg-white/16 flex items-center justify-center"
+                >
+                  <X className="h-4 w-4 text-[#C4C8D4]" />
+                </button>
               </div>
 
-              {/* Subtitle Size & Sync Delay Controls */}
-              <div className="rounded-lg bg-white/5 border border-white/10 p-2.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-white/75">Text size</span>
-                  <div className="flex items-center gap-1">
-                    {(['small', 'normal', 'large'] as const).map((sz) => (
+              {/* Drawer Scroll Body */}
+              <div className="flex-1 overflow-y-auto thin-scrollbar p-2.5 space-y-1">
+                {activeMenu === 'settings' && (
+                  <>
+                    <button
+                      onClick={() => setActiveMenu('sources')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-[13px] font-medium">Change stream source</p>
+                        <p className="text-[11px] text-[#B8BECA]">{stream.addonName}</p>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
+                    </button>
+                    <button
+                      onClick={() => setActiveMenu('audio')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-[13px] font-medium">Audio tracks</p>
+                        <p className="text-[11px] text-[#B8BECA]">
+                          {audioTracks[selectedAudioIdx]?.label || 'Default'}
+                        </p>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
+                    </button>
+                    <button
+                      onClick={() => setActiveMenu('subs')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-[13px] font-medium">Subtitles</p>
+                        <p className="text-[11px] text-[#B8BECA]">
+                          {selectedSubId === 'off' ? 'Off' : 'Active'}
+                        </p>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
+                    </button>
+                    <button
+                      onClick={() => setActiveMenu('speed')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <span className="text-[13px] font-medium">Playback speed</span>
+                      <span className="text-[11.5px] text-[#B8BECA] tabular-nums">{formatSpeed(speed)}</span>
+                    </button>
+                    <button
+                      onClick={() => setActiveMenu('aspect')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <span className="text-[13px] font-medium">Aspect ratio</span>
+                      <span className="text-[11.5px] text-[#B8BECA]">{ASPECT_LABELS[aspectMode]}</span>
+                    </button>
+                    <button
+                      onClick={copyStreamUrl}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
+                    >
+                      <div>
+                        <p className="text-[13px] font-medium">Open in external player</p>
+                        <p className="text-[11px] text-[#B8BECA]">VLC, MX Player, mpv</p>
+                      </div>
+                      <ExternalLink className="h-4 w-4 text-[#B8BECA]" />
+                    </button>
+                  </>
+                )}
+
+                {activeMenu === 'sources' &&
+                  effectiveStreams.map((st, idx) => {
+                    const active = st.url === stream.url && st.title === stream.title;
+                    return (
                       <button
-                        key={sz}
-                        onClick={() => setSubSize(sz)}
-                        className={`px-2 py-1 rounded text-[10px] font-medium capitalize ${
-                          subSize === sz ? 'bg-[#FF0033] text-white' : 'bg-white/10 text-white/75 hover:bg-white/20'
+                        key={`${st.addonId}-${idx}`}
+                        onClick={() => {
+                          if (onSelectStream) onSelectStream(st);
+                          showInfoHud(`Source · ${st.quality}`);
+                          setActiveMenu('none');
+                        }}
+                        className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between gap-2 transition-colors ${
+                          active ? 'bg-white/12' : 'hover:bg-white/8'
                         }`}
                       >
-                        {sz}
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold truncate">
+                            {st.quality} · {st.addonName}
+                            {st.sizeLabel ? ` · ${st.sizeLabel}` : ''}
+                          </p>
+                          <p className="text-[11px] text-[#B8BECA] line-clamp-2 mt-0.5">{st.title}</p>
+                        </div>
+                        {active && <Check className="h-4 w-4 text-white shrink-0" />}
                       </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-white/75">Sync delay</span>
-                  <div className="flex items-center gap-1.5 tabular-nums">
+                    );
+                  })}
+
+                {activeMenu === 'audio' &&
+                  (audioTracks.length === 0 ? (
+                    <p className="text-xs text-[#B8BECA] px-3 py-3 leading-relaxed">
+                      Default track active. On Android 12, Media3 ExoPlayer detects and switches all embedded multi-language tracks (AAC, EAC3, AC3, Opus).
+                    </p>
+                  ) : (
+                    audioTracks.map((track, idx) => {
+                      const active = selectedAudioIdx === idx;
+                      return (
+                        <button
+                          key={track.id || idx}
+                          onClick={() => selectAudioTrack(idx)}
+                          className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                            active ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                          }`}
+                        >
+                          <span className="text-[13px]">{track.label || track.language || `Track ${idx + 1}`}</span>
+                          {active && <Check className="h-4 w-4 text-white" />}
+                        </button>
+                      );
+                    })
+                  ))}
+
+                {activeMenu === 'subs' && (
+                  <>
                     <button
-                      onClick={() => setSubDelaySec((d) => Math.max(-2, Math.round((d - 0.5) * 10) / 10))}
-                      aria-label="Decrease subtitle delay"
-                      className="h-6 w-6 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                      onClick={() => setActiveMenu('sub-style')}
+                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
                     >
-                      <Minus className="h-3 w-3" />
+                      <div>
+                        <p className="text-[13px] font-medium">Appearance</p>
+                        <p className="text-[11px] text-[#B8BECA]">
+                          {SUB_SIZE_LABELS[subSize]} · {subBgBox ? 'Box on' : 'Shadow only'}
+                        </p>
+                      </div>
+                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
                     </button>
-                    <span className="text-[11px] font-medium w-12 text-center">
-                      {subDelaySec > 0 ? `+${subDelaySec.toFixed(1)}s` : `${subDelaySec.toFixed(1)}s`}
-                    </span>
+                    {(subtitlesLoading || subLoadingOne) && (
+                      <p className="text-[11px] text-[#B8BECA] px-3 py-1">Loading subtitles…</p>
+                    )}
+                    {subError && <p className="text-[11px] text-rose-400 px-3 py-1">{subError}</p>}
                     <button
-                      onClick={() => setSubDelaySec((d) => Math.min(2, Math.round((d + 0.5) * 10) / 10))}
-                      aria-label="Increase subtitle delay"
-                      className="h-6 w-6 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center"
+                      onClick={() => selectSubtitle(null)}
+                      className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                        selectedSubId === 'off' ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                      }`}
                     >
-                      <Plus className="h-3 w-3" />
+                      <span className="text-[13px]">Off</span>
+                      {selectedSubId === 'off' && <Check className="h-4 w-4 text-white" />}
                     </button>
-                  </div>
-                </div>
+                    {effectiveSubs.slice(0, 20).map((sub) => {
+                      const active = selectedSubId === sub.id;
+                      return (
+                        <button
+                          key={sub.id}
+                          onClick={() => selectSubtitle(sub)}
+                          className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                            active ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                          }`}
+                        >
+                          <div>
+                            <p className="text-[13px]">{sub.lang}</p>
+                            <p className="text-[11px] text-[#B8BECA]">{sub.addonName}</p>
+                          </div>
+                          {active && <Check className="h-4 w-4 text-white" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+
+                {activeMenu === 'sub-style' && (
+                  <>
+                    {(['small', 'normal', 'large', 'xlarge'] as const).map((sz) => {
+                      const active = subSize === sz;
+                      return (
+                        <button
+                          key={sz}
+                          onClick={() => setSubSize(sz)}
+                          className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                            active ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                          }`}
+                        >
+                          <span className="text-[13px]">Size: {SUB_SIZE_LABELS[sz]}</span>
+                          {active && <Check className="h-4 w-4 text-white" />}
+                        </button>
+                      );
+                    })}
+                    <button
+                      onClick={() => setSubBgBox((b) => !b)}
+                      className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                        subBgBox ? 'bg-white/12' : 'hover:bg-white/8'
+                      }`}
+                    >
+                      <div>
+                        <p className="text-[13px] font-medium">Background box</p>
+                        <p className="text-[11px] text-[#B8BECA]">
+                          {subBgBox ? 'Visible behind captions' : 'Off (drop shadow only)'}
+                        </p>
+                      </div>
+                      <span className="text-[11.5px] text-[#B8BECA]">{subBgBox ? 'On' : 'Off'}</span>
+                    </button>
+                  </>
+                )}
+
+                {activeMenu === 'episodes' &&
+                  episodes.map((ep) => {
+                    const active = ep.id === videoId;
+                    return (
+                      <button
+                        key={ep.id}
+                        onClick={() => {
+                          if (!active && onSelectEpisode) onSelectEpisode(ep);
+                          setActiveMenu('none');
+                        }}
+                        className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                          active ? 'bg-white/12' : 'hover:bg-white/8'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className={`text-[13px] truncate ${active ? 'font-semibold' : ''}`}>{ep.label}</p>
+                          <p className="text-[11px] text-[#B8BECA] truncate">
+                            {active ? 'Now playing' : ep.subtitle || 'Tap to switch episode'}
+                          </p>
+                        </div>
+                        {active && <Check className="h-4 w-4 text-white shrink-0" />}
+                      </button>
+                    );
+                  })}
+
+                {activeMenu === 'speed' &&
+                  SPEED_OPTIONS.map((opt) => {
+                    const active = speed === opt;
+                    return (
+                      <button
+                        key={opt}
+                        onClick={() => changeSpeed(opt)}
+                        className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between tabular-nums ${
+                          active ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                        }`}
+                      >
+                        <span className="text-[13px]">{opt === 1 ? 'Normal (1×)' : formatSpeed(opt)}</span>
+                        {active && <Check className="h-4 w-4 text-white" />}
+                      </button>
+                    );
+                  })}
+
+                {activeMenu === 'aspect' &&
+                  (['fit', 'fill', 'stretch'] as const).map((mode) => {
+                    const active = aspectMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        onClick={() => {
+                          setAspectMode(mode);
+                          showInfoHud(`Aspect · ${ASPECT_LABELS[mode]}`);
+                          setActiveMenu('none');
+                        }}
+                        className={`w-full px-3 py-3 rounded-xl text-left flex items-center justify-between ${
+                          active ? 'bg-white/12 font-semibold' : 'hover:bg-white/8'
+                        }`}
+                      >
+                        <span className="text-[13px]">{ASPECT_LABELS[mode]}</span>
+                        {active && <Check className="h-4 w-4 text-white" />}
+                      </button>
+                    );
+                  })}
               </div>
-
-              {subError && <p className="text-[11px] text-[#FF6B63] px-1">{subError}</p>}
-              <button
-                onClick={() => selectSubtitle(null)}
-                className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${
-                  selectedSubId === 'off' ? 'bg-white/15 font-medium' : 'hover:bg-white/8'
-                }`}
-              >
-                <span>Off</span>
-                {selectedSubId === 'off' && <Check className="h-3.5 w-3.5 text-[#FF0033]" />}
-              </button>
-              {addonSubtitles.length === 0 && !subtitlesLoading && (
-                <p className="text-[11px] text-white/55 px-2.5 py-2 leading-relaxed">
-                  No addon subtitles returned yet. Install a subtitle addon (such as OpenSubtitles v3) to browse tracks by language.
-                </p>
-              )}
-              {addonSubtitles.slice(0, 20).map((sub) => (
-                <button
-                  key={sub.id}
-                  onClick={() => selectSubtitle(sub)}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${
-                    selectedSubId === sub.id ? 'bg-white/15 font-medium' : 'hover:bg-white/8'
-                  }`}
-                >
-                  <span>
-                    {sub.lang} <span className="text-white/50">· {sub.addonName}</span>
-                  </span>
-                  {selectedSubId === sub.id && <Check className="h-3.5 w-3.5 text-[#FF0033]" />}
-                </button>
-              ))}
-            </>
-          )}
-
-          {activeMenu === 'audio' && (
-            <>
-              <p className="text-xs font-semibold text-white/80 px-1">Audio tracks</p>
-              {audioTracks.length === 0 ? (
-                <p className="text-[11px] text-white/60 px-2.5 py-2 leading-relaxed">
-                  Default track active. On Android 12, the patched Media3 ExoPlayer detects and switches all embedded multi-language audio tracks (AAC, EAC3, AC3, Opus) directly.
-                </p>
-              ) : (
-                audioTracks.map((track, idx) => (
-                  <button
-                    key={track.id || idx}
-                    onClick={() => selectAudioTrack(idx)}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between ${
-                      selectedAudioIdx === idx ? 'bg-white/15 font-medium' : 'hover:bg-white/8'
-                    }`}
-                  >
-                    <span>{track.label || track.language || `Track ${idx + 1}`}</span>
-                    {selectedAudioIdx === idx && <Check className="h-3.5 w-3.5 text-[#FF0033]" />}
-                  </button>
-                ))
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Below-player metadata strip */}
-      <div className="px-3 py-2.5 bg-[#0F0F0F] border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-white/65">
-        <span className="truncate">
-          {hostPlayerReuse ? 'YT Player · Swipe L/R for bright/vol' : 'Media3 · Swipe L/R bright/vol'} · {stream.sourceLabel}
-          {stream.sizeLabel ? ` · ${stream.sizeLabel}` : ''}
-        </span>
-        <span className="shrink-0 tabular-nums">Seek ±{doubleTapSeekSec}s</span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

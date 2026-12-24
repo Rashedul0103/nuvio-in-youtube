@@ -57,6 +57,7 @@ public final class LibraryStore {
         public boolean hideTitle;
         public String tileShape; // "LANDSCAPE", "POSTER", "SQUARE"
         public String coverImageUrl;
+        public String coverEmoji;
         public String addonManifestUrl;
         public String description;
         public List<CatalogSourceRef> sources = new ArrayList<>();
@@ -67,6 +68,8 @@ public final class LibraryStore {
         public String title;
         public String source; // "imported" | "addon"
         public String addonManifestUrl;
+        public boolean pinToTop;
+        public String viewMode; // "TABBED_GRID" | "ROWS" | "FOLLOW_LAYOUT"
         public List<AddonCollectionFolder> folders = new ArrayList<>();
     }
 
@@ -672,6 +675,8 @@ public final class LibraryStore {
                 g.title = go.optString("title", "Collections");
                 g.source = go.optString("source", "imported");
                 g.addonManifestUrl = go.optString("addonManifestUrl", "");
+                g.pinToTop = go.optBoolean("pinToTop", false);
+                g.viewMode = go.optString("viewMode", "");
                 JSONArray fa = go.optJSONArray("folders");
                 if (fa != null) {
                     for (int j = 0; j < fa.length(); j++) {
@@ -714,6 +719,8 @@ public final class LibraryStore {
                 go.put("title", g.title);
                 go.put("source", g.source != null ? g.source : "imported");
                 go.put("addonManifestUrl", g.addonManifestUrl != null ? g.addonManifestUrl : "");
+                go.put("pinToTop", g.pinToTop);
+                go.put("viewMode", g.viewMode != null ? g.viewMode : "");
                 JSONArray fa = new JSONArray();
                 for (AddonCollectionFolder f : g.folders) {
                     JSONObject fo = new JSONObject();
@@ -722,6 +729,7 @@ public final class LibraryStore {
                     fo.put("hideTitle", f.hideTitle);
                     fo.put("tileShape", f.tileShape != null ? f.tileShape : "LANDSCAPE");
                     fo.put("coverImageUrl", f.coverImageUrl != null ? f.coverImageUrl : "");
+                    fo.put("coverEmoji", f.coverEmoji != null ? f.coverEmoji : "");
                     fo.put("addonManifestUrl", f.addonManifestUrl != null ? f.addonManifestUrl : "");
                     fo.put("description", f.description != null ? f.description : "");
                     JSONArray sa = new JSONArray();
@@ -749,7 +757,7 @@ public final class LibraryStore {
      *   1) Top-level array of groups (with "folders") or flat folder objects
      *   2) Object with "collections" / "nuvioCollections" / "homeCollections" / "collectionGroups"
      *   3) Object with "folders"
-     *   4) Object with "behaviorHints.collections" or "data"/"payload" wrappers
+     *   4) Object with "behaviorHints" / "data" / "payload" / "result" (object OR array) wrappers
      */
     public static List<AddonCollectionGroup> parseNuvioCollectionsJson(
         String rawJson, String fallbackTitle, String fallbackAddonUrl, String sourceTag
@@ -759,36 +767,48 @@ public final class LibraryStore {
         String trimmed = rawJson.trim();
         try {
             if (trimmed.startsWith("[")) {
-                JSONArray arr = new JSONArray(trimmed);
-                boolean hasNestedFolders = false;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject item = arr.optJSONObject(i);
-                    if (item != null && item.optJSONArray("folders") != null) { hasNestedFolders = true; break; }
-                }
-                if (hasNestedFolders) {
-                    parseCollectionGroupsArray(arr, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
-                } else {
-                    AddonCollectionGroup g = parseGroupOrFoldersArray(arr, fallbackTitle, fallbackAddonUrl, sourceTag);
-                    if (g != null && !g.folders.isEmpty()) groups.add(g);
-                }
+                parseArrayAsGroupsOrFolders(new JSONArray(trimmed), fallbackTitle, fallbackAddonUrl, sourceTag, groups);
                 return groups;
             }
             JSONObject obj = new JSONObject(trimmed);
             parseCollectionsFromObject(obj, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
             if (groups.isEmpty()) {
-                JSONObject bh = obj.optJSONObject("behaviorHints");
-                if (bh != null) parseCollectionsFromObject(bh, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
-            }
-            if (groups.isEmpty()) {
-                JSONObject data = obj.optJSONObject("data");
-                if (data != null) parseCollectionsFromObject(data, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
-            }
-            if (groups.isEmpty()) {
-                JSONObject payload = obj.optJSONObject("payload");
-                if (payload != null) parseCollectionsFromObject(payload, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
+                String[] wrapperKeys = {"behaviorHints", "data", "payload", "result"};
+                for (String wk : wrapperKeys) {
+                    JSONObject wObj = obj.optJSONObject(wk);
+                    if (wObj != null) {
+                        parseCollectionsFromObject(wObj, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
+                        if (!groups.isEmpty()) break;
+                    }
+                    JSONArray wArr = obj.optJSONArray(wk);
+                    if (wArr != null && wArr.length() > 0) {
+                        parseArrayAsGroupsOrFolders(wArr, fallbackTitle, fallbackAddonUrl, sourceTag, groups);
+                        if (!groups.isEmpty()) break;
+                    }
+                }
             }
         } catch (Throwable ignored) {}
         return groups;
+    }
+
+    private static void parseArrayAsGroupsOrFolders(
+        JSONArray arr, String fallbackTitle, String fallbackAddonUrl, String sourceTag,
+        List<AddonCollectionGroup> out
+    ) {
+        boolean hasNestedFolders = false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item != null && item.optJSONArray("folders") != null) {
+                hasNestedFolders = true;
+                break;
+            }
+        }
+        if (hasNestedFolders) {
+            parseCollectionGroupsArray(arr, fallbackTitle, fallbackAddonUrl, sourceTag, out);
+        } else {
+            AddonCollectionGroup g = parseGroupOrFoldersArray(arr, fallbackTitle, fallbackAddonUrl, sourceTag);
+            if (g != null && !g.folders.isEmpty()) out.add(g);
+        }
     }
 
     private static void parseCollectionsFromObject(
@@ -796,21 +816,14 @@ public final class LibraryStore {
         List<AddonCollectionGroup> out
     ) {
         if (obj == null) return;
-        String[] groupKeys = {"collections", "nuvioCollections", "homeCollections", "collectionGroups"};
+        String[] groupKeys = {
+            "collections", "nuvioCollections", "homeCollections", "collectionGroups",
+            "categories", "rows", "metas"
+        };
         for (String key : groupKeys) {
             JSONArray cols = obj.optJSONArray(key);
             if (cols != null && cols.length() > 0) {
-                boolean hasNestedFolders = false;
-                for (int i = 0; i < cols.length(); i++) {
-                    JSONObject item = cols.optJSONObject(i);
-                    if (item != null && item.optJSONArray("folders") != null) { hasNestedFolders = true; break; }
-                }
-                if (hasNestedFolders) {
-                    parseCollectionGroupsArray(cols, fallbackTitle, fallbackAddonUrl, sourceTag, out);
-                } else {
-                    AddonCollectionGroup g = parseGroupOrFoldersArray(cols, fallbackTitle, fallbackAddonUrl, sourceTag);
-                    if (g != null && !g.folders.isEmpty()) out.add(g);
-                }
+                parseArrayAsGroupsOrFolders(cols, fallbackTitle, fallbackAddonUrl, sourceTag, out);
                 if (!out.isEmpty()) return;
             }
             // Handle single wrapped object e.g. { "collections": { "title": "Streaming", "folders": [...] } }
@@ -824,7 +837,11 @@ public final class LibraryStore {
         if (folders != null && folders.length() > 0) {
             String gTitle = obj.optString("title", obj.optString("name", fallbackTitle));
             AddonCollectionGroup g = parseGroupOrFoldersArray(folders, gTitle, fallbackAddonUrl, sourceTag);
-            if (g != null && !g.folders.isEmpty()) out.add(g);
+            g.pinToTop = obj.optBoolean("pinToTop", obj.optBoolean("pin_to_top", false));
+            g.viewMode = firstNonEmpty(obj, "viewMode", "view_mode");
+            String gId = obj.optString("id", "").trim();
+            if (!gId.isEmpty()) g.id = gId;
+            if (!g.folders.isEmpty()) out.add(g);
         }
     }
 
@@ -839,10 +856,13 @@ public final class LibraryStore {
             if (fa == null || fa.length() == 0) continue;
             String gTitle = go.optString("title", go.optString("name", fallbackTitle));
             AddonCollectionGroup g = new AddonCollectionGroup();
-            g.id = go.optString("id", "col_" + Math.abs((gTitle + "|" + i).hashCode()));
+            String gId = go.optString("id", "").trim();
+            g.id = !gId.isEmpty() ? gId : "col_" + Math.abs((gTitle + "|" + i).hashCode());
             g.title = gTitle;
             g.source = sourceTag;
             g.addonManifestUrl = fallbackAddonUrl != null ? fallbackAddonUrl : "";
+            g.pinToTop = go.optBoolean("pinToTop", go.optBoolean("pin_to_top", false));
+            g.viewMode = firstNonEmpty(go, "viewMode", "view_mode");
             for (int j = 0; j < fa.length(); j++) {
                 AddonCollectionFolder f = parseCollectionFolder(fa.optJSONObject(j), g.addonManifestUrl);
                 if (f != null) g.folders.add(f);
@@ -869,39 +889,74 @@ public final class LibraryStore {
 
     public static AddonCollectionFolder parseCollectionFolder(JSONObject fo, String fallbackAddonUrl) {
         if (fo == null) return null;
-        String title = fo.optString("title", fo.optString("name", "")).trim();
-        String id = fo.optString("id", "").trim();
+        JSONObject bh = fo.optJSONObject("behaviorHints");
+        String title = firstNonEmpty(fo, "title", "name");
+        String id = firstNonEmpty(fo, "id");
         if (title.isEmpty() && id.isEmpty()) return null;
 
         AddonCollectionFolder f = new AddonCollectionFolder();
         f.id = !id.isEmpty() ? id : "fld_" + Math.abs(title.hashCode());
         f.title = !title.isEmpty() ? title : id;
-        f.hideTitle = fo.optBoolean("hideTitle", false);
-        f.tileShape = fo.optString("tileShape", fo.optString("posterShape", "LANDSCAPE")).toUpperCase(java.util.Locale.US);
+        f.hideTitle = fo.optBoolean("hideTitle",
+            fo.optBoolean("hide_title", bh != null && bh.optBoolean("hideTitle", false)));
+        String shape = firstNonEmpty(fo, "tileShape", "tile_shape", "posterShape", "poster_shape");
+        if (shape.isEmpty() && bh != null) {
+            shape = firstNonEmpty(bh, "tileShape", "tile_shape", "posterShape", "poster_shape");
+        }
+        f.tileShape = (shape.isEmpty() ? "LANDSCAPE" : shape).toUpperCase(java.util.Locale.US);
         f.coverImageUrl = firstNonEmpty(fo,
-            "coverImageUrl", "coverImage", "coverUrl", "cover",
-            "poster", "background", "image", "thumbnail", "banner", "artworkUrl", "logo"
+            "coverImageUrl", "cover_image_url", "coverImage", "cover_image",
+            "coverUrl", "cover_url", "cover",
+            "poster", "background", "imageUrl", "image_url", "image",
+            "thumbnail", "banner", "artworkUrl", "logoUrl", "logo_url", "logo"
         );
-        f.description = fo.optString("description", "");
-        f.addonManifestUrl = fo.optString("addonManifestUrl", fallbackAddonUrl != null ? fallbackAddonUrl : "");
+        if (f.coverImageUrl.isEmpty() && bh != null) {
+            f.coverImageUrl = firstNonEmpty(bh,
+                "coverImageUrl", "cover_image_url", "coverImage", "coverUrl", "poster", "image", "logo"
+            );
+        }
+        f.coverEmoji = firstNonEmpty(fo, "coverEmoji", "cover_emoji", "emoji");
+        f.description = firstNonEmpty(fo, "description");
+        f.addonManifestUrl = firstNonEmpty(fo, "addonManifestUrl", "addon_manifest_url", "manifestUrl", "manifest_url");
+        if (f.addonManifestUrl.isEmpty()) {
+            f.addonManifestUrl = fallbackAddonUrl != null ? fallbackAddonUrl : "";
+        }
 
-        JSONArray srcArr = fo.optJSONArray("catalogSources");
-        if (srcArr == null) srcArr = fo.optJSONArray("sources");
-        if (srcArr == null) srcArr = fo.optJSONArray("catalogs");
-        if (srcArr == null) srcArr = fo.optJSONArray("lists");
-        if (srcArr == null) srcArr = fo.optJSONArray("items");
-        if (srcArr == null) srcArr = fo.optJSONArray("refs");
+        // Resolve relative cover URLs against addon origin when possible
+        if (!f.coverImageUrl.isEmpty() && f.coverImageUrl.startsWith("/") && !f.addonManifestUrl.isEmpty()) {
+            try {
+                java.net.URL base = new java.net.URL(f.addonManifestUrl);
+                f.coverImageUrl = new java.net.URL(base, f.coverImageUrl).toString();
+            } catch (Throwable ignored) {}
+        }
+
+        JSONArray srcArr = firstArray(fo,
+            "catalogSources", "catalog_sources", "sources", "catalogs", "lists", "items", "refs"
+        );
+        if (srcArr == null && bh != null) {
+            srcArr = firstArray(bh,
+                "catalogSources", "catalog_sources", "sources", "catalogs", "lists", "refs"
+            );
+        }
         if (srcArr != null) {
             for (int i = 0; i < srcArr.length(); i++) {
-                CatalogSourceRef ref = parseCatalogSourceRef(srcArr.optJSONObject(i));
+                JSONObject itemObj = srcArr.optJSONObject(i);
+                CatalogSourceRef ref;
+                if (itemObj != null) {
+                    ref = parseCatalogSourceRef(itemObj);
+                } else {
+                    ref = parseCatalogSourceString(srcArr.optString(i, ""));
+                }
                 if (ref != null) f.sources.add(ref);
             }
         } else {
             JSONObject singleSrc = fo.optJSONObject("catalogSource");
+            if (singleSrc == null) singleSrc = fo.optJSONObject("catalog_source");
+            if (singleSrc == null && bh != null) singleSrc = bh.optJSONObject("catalogSource");
             if (singleSrc != null) {
                 CatalogSourceRef ref = parseCatalogSourceRef(singleSrc);
                 if (ref != null) f.sources.add(ref);
-            } else if (!fo.optString("catalogId", "").trim().isEmpty()) {
+            } else if (!firstNonEmpty(fo, "catalogId", "catalog_id").isEmpty()) {
                 CatalogSourceRef ref = parseCatalogSourceRef(fo);
                 if (ref != null) f.sources.add(ref);
             }
@@ -912,20 +967,54 @@ public final class LibraryStore {
 
     private static CatalogSourceRef parseCatalogSourceRef(JSONObject so) {
         if (so == null) return null;
-        String catId = so.optString("catalogId", so.optString("id", "")).trim();
+        String catId = firstNonEmpty(so, "catalogId", "catalog_id", "catalog", "listId", "id");
         if (catId.isEmpty()) return null;
         CatalogSourceRef ref = new CatalogSourceRef();
-        ref.addonId = so.optString("addonId", "").trim();
-        ref.addonUrl = so.optString("addonUrl", so.optString("manifestUrl", so.optString("url", ""))).trim();
+        ref.addonId = firstNonEmpty(so, "addonId", "addon_id");
+        ref.addonUrl = firstNonEmpty(so, "addonUrl", "addon_url", "manifestUrl", "manifest_url", "url");
         ref.catalogId = catId;
-        ref.type = so.optString("type", "movie").trim();
-        ref.label = so.optString("label", so.optString("name", "")).trim();
-        if (ref.type.isEmpty()) ref.type = "movie";
+        ref.type = firstNonEmpty(so, "type", "mediaType", "media_type");
+        ref.label = firstNonEmpty(so, "label", "name", "title");
+        if (ref.type.isEmpty()) ref.type = "all";
         return ref;
+    }
+
+    private static CatalogSourceRef parseCatalogSourceString(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        CatalogSourceRef ref = new CatalogSourceRef();
+        String[] parts = s.split(":");
+        if (parts.length >= 3) {
+            ref.addonId = parts[0].trim();
+            ref.type = parts[1].trim();
+            ref.catalogId = parts[2].trim();
+        } else if (parts.length == 2) {
+            ref.type = parts[0].trim();
+            ref.catalogId = parts[1].trim();
+        } else {
+            ref.type = "all";
+            ref.catalogId = s;
+        }
+        if (ref.catalogId.isEmpty()) return null;
+        if (ref.type.isEmpty()) ref.type = "all";
+        ref.label = "";
+        ref.addonUrl = "";
+        if (ref.addonId == null) ref.addonId = "";
+        return ref;
+    }
+
+    private static JSONArray firstArray(JSONObject obj, String... keys) {
+        for (String k : keys) {
+            JSONArray a = obj.optJSONArray(k);
+            if (a != null && a.length() > 0) return a;
+        }
+        return null;
     }
 
     private static String firstNonEmpty(JSONObject obj, String... keys) {
         for (String k : keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue;
             String v = obj.optString(k, "").trim();
             if (!v.isEmpty()) return v;
         }

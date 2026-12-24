@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Download, Moon, Puzzle, ShieldCheck, Sun } from 'lucide-react';
+import { Download, Moon, Play, Puzzle, ShieldCheck, Sun } from 'lucide-react';
 import { CompatibilityView } from './components/CompatibilityView';
 import { MobilePreview } from './components/MobilePreview';
+import { NuvioPlayerPreviewModal } from './components/NuvioPlayerPreviewModal';
 import { PatchCodeExplorer } from './components/PatchCodeExplorer';
 import { SetupGuideView } from './components/SetupGuideView';
 import { downloadMorpheRepoZip, estimateExtensionSize } from './lib/morpheRepoGenerator';
@@ -63,6 +64,7 @@ export default function App() {
   const [progressList, setProgressList] = useState<WatchProgressEntry[]>(() => loadWatchProgress());
   const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>(() => loadWatchedIds());
   const [downloading, setDownloading] = useState(false);
+  const [showPlayerPreview, setShowPlayerPreview] = useState(false);
   const sizeEstimate = estimateExtensionSize(patchConfig);
 
   // Sync Tailwind v4 class-based dark mode on <html>
@@ -180,6 +182,13 @@ export default function App() {
 
               {/* Workspace Toolbar (Theme + Quick Summary) */}
               <div className="flex flex-wrap items-center gap-3 pb-6 border-b border-neutral-200 dark:border-white/10">
+                <button
+                  onClick={() => setShowPlayerPreview(true)}
+                  className="h-9 px-3.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 text-xs font-semibold inline-flex items-center gap-1.5 transition-opacity whitespace-nowrap shrink-0"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  Preview ExoPlayer
+                </button>
                 <button
                   onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
                   className="h-9 px-3.5 rounded-lg border border-neutral-200 dark:border-white/15 hover:bg-neutral-100 dark:hover:bg-white/5 text-xs font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
@@ -399,6 +408,10 @@ export default function App() {
           />
         )}
       </main>
+      <NuvioPlayerPreviewModal
+        open={showPlayerPreview}
+        onClose={() => setShowPlayerPreview(false)}
+      />
     </div>
   );
 }

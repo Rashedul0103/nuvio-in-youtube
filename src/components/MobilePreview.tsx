@@ -70,6 +70,7 @@ import type {
   StremioVideoEpisode,
   WatchProgressEntry,
 } from '../types/stremio';
+import { NuvioPlayerPreviewModal } from './NuvioPlayerPreviewModal';
 import { YouTubePlayerOverlay } from './YouTubePlayerOverlay';
 
 interface MobilePreviewProps {
@@ -292,6 +293,7 @@ export function MobilePreview({
   } | null>(null);
   const [addonSubtitles, setAddonSubtitles] = useState<StremioSubtitleTrack[]>([]);
   const [subtitlesLoading, setSubtitlesLoading] = useState(false);
+  const [showPlayerDemo, setShowPlayerDemo] = useState(false);
 
   useEffect(() => {
     saveNuvioLayout(layoutPrefs);
@@ -2333,7 +2335,16 @@ export function MobilePreview({
 
                   {/* Playback */}
                   <div className="space-y-2.5 pt-3 border-t border-[var(--yt-border)]">
-                    <h3 className="text-[12.5px] font-semibold tracking-tight">Playback</h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[12.5px] font-semibold tracking-tight">Playback</h3>
+                      <button
+                        onClick={() => setShowPlayerDemo(true)}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] border border-[var(--yt-border)] text-[10.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        Preview ExoPlayer
+                      </button>
+                    </div>
                     <div className="space-y-1.5">
                       <p className="text-[11px] text-[var(--yt-muted)]">Stream sorting</p>
                       <div className="grid grid-cols-3 gap-1.5">
@@ -3087,6 +3098,26 @@ export function MobilePreview({
             doubleTapSeekSec={layoutPrefs.doubleTapSeekSec || 10}
             autoplayNext={layoutPrefs.autoplayNext ?? true}
             autoExternalOnError={Boolean(layoutPrefs.autoExternalOnError)}
+            availableStreams={sortedStreams}
+            episodes={(metaDetail?.videos ?? []).slice(0, 30).map((ep) => {
+              const epNum = ep.episode ?? ep.number ?? 0;
+              const sNum = ep.season ?? selectedSeason;
+              return {
+                id: ep.id,
+                label: `S${sNum}E${epNum} · ${ep.title || ep.name || `Episode ${epNum}`}`,
+              };
+            })}
+            onSelectStream={(nextStream) => {
+              setActivePlayback((curr) => (curr ? { ...curr, stream: nextStream } : curr));
+            }}
+            onSelectEpisode={(ep) => {
+              const found = (metaDetail?.videos ?? []).find((v) => v.id === ep.id);
+              if (!found) return;
+              const epNum = found.episode ?? found.number ?? 0;
+              const sNum = found.season ?? selectedSeason;
+              setActivePlayback(null);
+              openStreamPicker(found.id, ep.label, sNum, epNum);
+            }}
             onProgress={handleSaveProgress}
             onEnded={() => toggleWatched(activePlayback.videoId)}
             onNextEpisode={() => {
@@ -3196,6 +3227,12 @@ export function MobilePreview({
       <div className="h-4 bg-[var(--yt-bg)] flex items-center justify-center shrink-0">
         <div className="h-1 w-24 rounded-full bg-neutral-400/50" />
       </div>
+
+      <NuvioPlayerPreviewModal
+        open={showPlayerDemo}
+        onClose={() => setShowPlayerDemo(false)}
+        doubleTapSeekSec={layoutPrefs.doubleTapSeekSec || 10}
+      />
     </div>
   );
 }

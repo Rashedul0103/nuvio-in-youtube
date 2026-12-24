@@ -340,7 +340,7 @@ public final class PosterLoader {
             if (bounds.outWidth <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = computeSampleSize(bounds.outWidth, reqWidth);
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = preferredConfigForMime(bounds.outMimeType);
             return BitmapFactory.decodeFile(path, opts);
         } catch (Throwable t) {
             return null;
@@ -473,10 +473,20 @@ public final class PosterLoader {
             if (bounds.outWidth <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = computeSampleSize(bounds.outWidth, reqWidth);
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = preferredConfigForMime(bounds.outMimeType);
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static Bitmap.Config preferredConfigForMime(String mimeType) {
+        if (mimeType != null) {
+            String m = mimeType.toLowerCase(java.util.Locale.US);
+            if (m.contains("png") || m.contains("webp") || m.contains("gif")) {
+                return Bitmap.Config.ARGB_8888;
+            }
+        }
+        return Bitmap.Config.RGB_565;
     }
 }

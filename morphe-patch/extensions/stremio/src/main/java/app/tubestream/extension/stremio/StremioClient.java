@@ -275,6 +275,7 @@ public final class StremioClient {
         if (baseUrl != null && !baseUrl.trim().isEmpty()) {
             candidates.add(buildResourceUrl(baseUrl, "/collections.json"));
             candidates.add(buildResourceUrl(baseUrl, "/nuvio/collections.json"));
+            candidates.add(buildResourceUrl(baseUrl, "/collection.json"));
         }
 
         for (String url : candidates) {
@@ -283,8 +284,7 @@ public final class StremioClient {
             if (res != null && res.data != null) {
                 String body = res.data.trim();
                 if (body.startsWith("{") || body.startsWith("[")) {
-                    if (body.contains("folders") || body.contains("collections")
-                        || body.contains("catalogSources") || body.contains("coverImage")) {
+                    if (looksLikeCollectionsPayload(body)) {
                         COLLECTIONS_RAW_CACHE.put(key, body);
                         COLLECTIONS_MISS_CACHE.remove(key);
                         return Result.ok(body);
@@ -294,6 +294,21 @@ public final class StremioClient {
         }
         COLLECTIONS_MISS_CACHE.put(key, System.currentTimeMillis());
         return Result.fail("No collections found.");
+    }
+
+    private static boolean looksLikeCollectionsPayload(String body) {
+        return body.contains("folders")
+            || body.contains("collections")
+            || body.contains("nuvioCollections")
+            || body.contains("homeCollections")
+            || body.contains("collectionGroups")
+            || body.contains("catalogSources")
+            || body.contains("catalog_sources")
+            || body.contains("coverImage")
+            || body.contains("cover_image")
+            || body.contains("tileShape")
+            || body.contains("hideTitle")
+            || body.contains("pinToTop");
     }
 
     /** Fetches an arbitrary HTTP/HTTPS JSON URL (object or array wrapped into {collections:[...]}). */
