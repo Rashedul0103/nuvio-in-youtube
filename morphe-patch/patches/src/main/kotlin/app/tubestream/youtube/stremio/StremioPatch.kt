@@ -41,7 +41,7 @@ internal val stremioResourcePatch = resourcePatch(
             addActivity(
                 "app.tubestream.extension.stremio.StremioActivity",
                 "orientation|screenSize|keyboardHidden|uiMode",
-                "@android:style/Theme.DeviceDefault.NoActionBar"
+                "@android:style/Theme.Material.NoActionBar"
             )
             addActivity(
                 "app.tubestream.extension.stremio.YouTubeStyledPlayerActivity",

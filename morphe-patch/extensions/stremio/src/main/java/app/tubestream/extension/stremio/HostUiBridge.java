@@ -230,9 +230,14 @@ public final class HostUiBridge {
         return Color.rgb(r, g, b);
     }
 
+    public static boolean isColorDark(int color) {
+        double lum = (0.299 * Color.red(color)) + (0.587 * Color.green(color)) + (0.114 * Color.blue(color));
+        return lum < 140.0;
+    }
+
     /**
-     * Resolves the exact background used by YouTube (including Morphe Theme custom hexes,
-     * AMOLED black, and Android 12+ Material You dynamic palettes).
+     * Resolves the background matching YouTube / the web preview (--yt-bg).
+     * Strictly enforces luminance so a mismatched Activity theme can never invert bg/text.
      */
     public static int resolveBgColor(Context context, boolean darkMode) {
         int fallback = darkMode ? Color.parseColor("#0F0F0F") : Color.parseColor("#FFFFFF");
@@ -240,93 +245,61 @@ public final class HostUiBridge {
             int res = resolveColor(context, new String[]{
                 "yt_black1", "yt_black_pure", "yt_black0", "yt_dark_background"
             }, 0);
-            if (res != 0) return res;
+            if (res != 0 && isColorDark(res)) return res;
         } else {
             int res = resolveColor(context, new String[]{"yt_white1", "yt_white_pure"}, 0);
-            if (res != 0) return res;
+            if (res != 0 && !isColorDark(res)) return res;
         }
         Integer attrBg = resolveThemeAttrColor(context, android.R.attr.windowBackground);
-        if (attrBg != null && Color.alpha(attrBg) > 200) return attrBg;
-        attrBg = resolveThemeAttrColor(context, android.R.attr.colorBackground);
-        if (attrBg != null && Color.alpha(attrBg) > 200) return attrBg;
-        if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                return context.getColor(darkMode
-                    ? android.R.color.system_neutral1_900
-                    : android.R.color.system_neutral1_10);
-            } catch (Throwable ignored) {}
-        }
+        if (attrBg != null && Color.alpha(attrBg) > 200 && isColorDark(attrBg) == darkMode) return attrBg;
         return fallback;
     }
 
     public static int resolveSurfaceColor(Context context, boolean darkMode) {
-        int bg = resolveBgColor(context, darkMode);
-        int fallback = darkMode ? blendTowards(bg, Color.WHITE, 0.08f) : blendTowards(bg, Color.BLACK, 0.05f);
+        int fallback = darkMode ? Color.parseColor("#1A1A1A") : Color.parseColor("#F2F2F2");
         int res = resolveColor(context, darkMode
             ? new String[]{"yt_black2", "yt_black3", "yt_black4"}
             : new String[]{"yt_white2", "yt_white3"}, 0);
-        if (res != 0 && res != bg) return res;
-        if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                return context.getColor(darkMode
-                    ? android.R.color.system_neutral1_800
-                    : android.R.color.system_neutral1_50);
-            } catch (Throwable ignored) {}
-        }
+        if (res != 0 && isColorDark(res) == darkMode) return res;
         return fallback;
     }
 
     public static int resolveDividerColor(Context context, boolean darkMode) {
-        int bg = resolveBgColor(context, darkMode);
-        return darkMode ? blendTowards(bg, Color.WHITE, 0.12f) : blendTowards(bg, Color.BLACK, 0.10f);
+        return darkMode ? Color.argb(28, 255, 255, 255) : Color.argb(26, 0, 0, 0);
     }
 
     public static int resolveTextPrimary(Context context, boolean darkMode) {
         int fallback = darkMode ? Color.parseColor("#F1F1F1") : Color.parseColor("#0F0F0F");
-        Integer attr = resolveThemeAttrColor(context, android.R.attr.textColorPrimary);
-        if (attr != null && Color.alpha(attr) > 200) return attr;
-        return resolveColor(context, darkMode
+        int res = resolveColor(context, darkMode
             ? new String[]{"yt_white1"}
-            : new String[]{"yt_black1"}, fallback);
+            : new String[]{"yt_black1"}, 0);
+        if (res != 0 && isColorDark(res) != darkMode) return res;
+        return fallback;
     }
 
     public static int resolveTextSecondary(Context context, boolean darkMode) {
-        int fallback = darkMode ? Color.parseColor("#AAAAAA") : Color.parseColor("#606060");
-        Integer attr = resolveThemeAttrColor(context, android.R.attr.textColorSecondary);
-        if (attr != null && Color.alpha(attr) > 120) return attr;
-        return resolveColor(context, darkMode
-            ? new String[]{"yt_grey3", "yt_white4"}
-            : new String[]{"yt_grey5"}, fallback);
+        return darkMode ? Color.parseColor("#AAAAAA") : Color.parseColor("#606060");
     }
 
     public static int resolveAccentRed(Context context) {
         int ytRed = resolveColor(context, new String[]{"yt_red_brand", "yt_youtube_red"}, 0);
         if (ytRed != 0) return ytRed;
-        Integer attr = resolveThemeAttrColor(context, android.R.attr.colorAccent);
-        if (attr != null && Color.alpha(attr) > 200) return attr;
-        if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                boolean dark = isDarkMode(context);
-                return context.getColor(dark
-                    ? android.R.color.system_accent1_200
-                    : android.R.color.system_accent1_600);
-            } catch (Throwable ignored) {}
-        }
         return Color.parseColor("#FF0033");
     }
 
-    /** Matches Android system status & navigation bar colors to the resolved YouTube theme. */
+    /** Matches Android system status & navigation bar colors to the actual bgColor luminance. */
     public static void syncSystemBars(Activity activity, int bgColor, boolean darkMode) {
         if (activity == null) return;
         try {
             Window window = activity.getWindow();
             if (window == null) return;
+            boolean actualDark = isColorDark(bgColor);
             window.setStatusBarColor(bgColor);
             window.setNavigationBarColor(bgColor);
             View decor = window.getDecorView();
             if (decor != null) {
                 int flags = decor.getSystemUiVisibility();
-                if (!darkMode) {
+                if (!actualDark) {
                     flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                     if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
                 } else {
@@ -372,6 +345,18 @@ public final class HostUiBridge {
         boolean activeUnderline,
         View.OnClickListener listener
     ) {
+        return createOverlayButton(context, iconCandidates, fallbackLabel, contentDesc, activeUnderline, Color.WHITE, listener);
+    }
+
+    public static View createOverlayButton(
+        Context context,
+        String[] iconCandidates,
+        String fallbackLabel,
+        String contentDesc,
+        boolean activeUnderline,
+        int tintColor,
+        View.OnClickListener listener
+    ) {
         float density = context.getResources().getDisplayMetrics().density;
         int sizePx = Math.round(40 * density);
         int padPx = Math.round(8 * density);
@@ -387,7 +372,7 @@ public final class HostUiBridge {
         if (icon != null) {
             ImageButton img = new ImageButton(context);
             img.setImageDrawable(icon);
-            img.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+            img.setImageTintList(ColorStateList.valueOf(tintColor));
             img.setBackgroundColor(Color.TRANSPARENT);
             img.setScaleType(ImageView.ScaleType.FIT_CENTER);
             img.setPadding(padPx, padPx, padPx, padPx);
@@ -397,10 +382,11 @@ public final class HostUiBridge {
         } else {
             TextView tv = new TextView(context);
             tv.setText(fallbackLabel);
-            tv.setTextColor(Color.WHITE);
-            tv.setTextSize(12f);
+            tv.setTextColor(tintColor);
+            tv.setTextSize(15f);
+            tv.setIncludeFontPadding(false);
             tv.setGravity(Gravity.CENTER);
-            tv.setPadding(padPx, padPx, padPx, padPx);
+            tv.setPadding(padPx, 0, padPx, 0);
             wrapper.addView(tv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, sizePx - Math.round(2 * density)
             ));

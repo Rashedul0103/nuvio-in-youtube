@@ -55,6 +55,12 @@ public final class LibraryStore {
     }
 
     private final SharedPreferences prefs;
+    private Map<String, SavedItem> cachedSaved;
+    private Map<String, ProgressItem> cachedProgress;
+    private List<CollectionItem> cachedCollections;
+    private Set<String> cachedWatched;
+    private List<String> cachedRecentSearches;
+    private Set<String> cachedHiddenCatalogs;
 
     public LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -88,30 +94,43 @@ public final class LibraryStore {
         return list;
     }
 
+    public synchronized int getSavedCount() {
+        return getSavedMap().size();
+    }
+
+    private Set<String> getWatchedSetInternal() {
+        if (cachedWatched == null) {
+            cachedWatched = new HashSet<>(prefs.getStringSet(KEY_WATCHED, new HashSet<>()));
+        }
+        return cachedWatched;
+    }
+
     public synchronized boolean isWatched(String videoId) {
-        return prefs.getStringSet(KEY_WATCHED, new HashSet<>()).contains(videoId);
+        return videoId != null && getWatchedSetInternal().contains(videoId);
     }
 
     public synchronized int getWatchedCount() {
-        return prefs.getStringSet(KEY_WATCHED, new HashSet<>()).size();
+        return getWatchedSetInternal().size();
     }
 
     public synchronized void setWatched(String videoId, boolean watched) {
         if (videoId == null) return;
-        Set<String> set = new HashSet<>(prefs.getStringSet(KEY_WATCHED, new HashSet<>()));
+        Set<String> set = new HashSet<>(getWatchedSetInternal());
         if (watched) set.add(videoId);
         else set.remove(videoId);
+        cachedWatched = set;
         prefs.edit().putStringSet(KEY_WATCHED, set).apply();
     }
 
     public synchronized void setManyWatched(List<String> videoIds, boolean watched) {
         if (videoIds == null || videoIds.isEmpty()) return;
-        Set<String> set = new HashSet<>(prefs.getStringSet(KEY_WATCHED, new HashSet<>()));
+        Set<String> set = new HashSet<>(getWatchedSetInternal());
         for (String id : videoIds) {
             if (id == null || id.isEmpty()) continue;
             if (watched) set.add(id);
             else set.remove(id);
         }
+        cachedWatched = set;
         prefs.edit().putStringSet(KEY_WATCHED, set).apply();
     }
 
@@ -144,6 +163,7 @@ public final class LibraryStore {
     }
 
     private Map<String, SavedItem> getSavedMap() {
+        if (cachedSaved != null) return cachedSaved;
         Map<String, SavedItem> out = new HashMap<>();
         try {
             JSONObject root = new JSONObject(prefs.getString(KEY_SAVED, "{}"));
@@ -163,10 +183,12 @@ public final class LibraryStore {
                 out.put(savedKey(s.id, s.type), s);
             }
         } catch (Throwable ignored) {}
+        cachedSaved = out;
         return out;
     }
 
     private void saveSavedMap(Map<String, SavedItem> map) {
+        cachedSaved = map;
         try {
             JSONObject root = new JSONObject();
             for (Map.Entry<String, SavedItem> e : map.entrySet()) {
@@ -186,6 +208,7 @@ public final class LibraryStore {
     }
 
     private Map<String, ProgressItem> getProgressMap() {
+        if (cachedProgress != null) return cachedProgress;
         Map<String, ProgressItem> out = new HashMap<>();
         try {
             JSONObject root = new JSONObject(prefs.getString(KEY_PROGRESS, "{}"));
@@ -207,10 +230,12 @@ public final class LibraryStore {
                 out.put(k, p);
             }
         } catch (Throwable ignored) {}
+        cachedProgress = out;
         return out;
     }
 
     private void saveProgressMap(Map<String, ProgressItem> map) {
+        cachedProgress = map;
         try {
             JSONObject root = new JSONObject();
             for (Map.Entry<String, ProgressItem> e : map.entrySet()) {
@@ -232,6 +257,7 @@ public final class LibraryStore {
     }
 
     public synchronized List<CollectionItem> getCollections() {
+        if (cachedCollections != null) return cachedCollections;
         List<CollectionItem> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(prefs.getString(KEY_COLLECTIONS, "[]"));
@@ -263,6 +289,7 @@ public final class LibraryStore {
             }
         } catch (Throwable ignored) {}
         out.sort(Comparator.comparingLong((CollectionItem c) -> c.createdAt).reversed());
+        cachedCollections = out;
         return out;
     }
 
@@ -320,14 +347,17 @@ public final class LibraryStore {
     }
 
     public synchronized void clearContinueWatching() {
+        cachedProgress = new HashMap<>();
         prefs.edit().remove(KEY_PROGRESS).apply();
     }
 
     public synchronized void clearWatched() {
+        cachedWatched = new HashSet<>();
         prefs.edit().remove(KEY_WATCHED).apply();
     }
 
     public synchronized List<String> getRecentSearches() {
+        if (cachedRecentSearches != null) return cachedRecentSearches;
         List<String> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(prefs.getString("recent_searches_json", "[]"));
@@ -336,6 +366,7 @@ public final class LibraryStore {
                 if (!q.isEmpty()) out.add(q);
             }
         } catch (Throwable ignored) {}
+        cachedRecentSearches = out;
         return out;
     }
 
@@ -343,16 +374,18 @@ public final class LibraryStore {
         if (query == null) return;
         String q = query.trim();
         if (q.isEmpty()) return;
-        List<String> list = getRecentSearches();
+        List<String> list = new ArrayList<>(getRecentSearches());
         list.removeIf(item -> item.equalsIgnoreCase(q));
         list.add(0, q);
-        if (list.size() > 8) list = list.subList(0, 8);
+        if (list.size() > 8) list = new ArrayList<>(list.subList(0, 8));
+        cachedRecentSearches = list;
         JSONArray arr = new JSONArray();
         for (String item : list) arr.put(item);
         prefs.edit().putString("recent_searches_json", arr.toString()).apply();
     }
 
     public synchronized void clearRecentSearches() {
+        cachedRecentSearches = new ArrayList<>();
         prefs.edit().remove("recent_searches_json").apply();
     }
 
@@ -383,6 +416,8 @@ public final class LibraryStore {
     public synchronized void setRememberProgress(boolean v) { prefs.edit().putBoolean("pref_remember_progress", v).apply(); }
     public synchronized boolean getAutoExternalOnError() { return prefs.getBoolean("pref_auto_external_error", false); }
     public synchronized void setAutoExternalOnError(boolean v) { prefs.edit().putBoolean("pref_auto_external_error", v).apply(); }
+    public synchronized String getThemeMode() { return prefs.getString("pref_theme_mode", "auto"); }
+    public synchronized void setThemeMode(String v) { prefs.edit().putString("pref_theme_mode", v != null ? v : "auto").apply(); }
 
     public synchronized int getSubSizeIdx() { return Math.max(0, Math.min(3, prefs.getInt("pref_sub_size", 1))); }
     public synchronized void setSubSizeIdx(int i) { prefs.edit().putInt("pref_sub_size", i).apply(); }
@@ -403,18 +438,40 @@ public final class LibraryStore {
     /** 0 = less data, 1 = balanced, 2 = fewer pauses. */
     public synchronized int getBufferMode() { return Math.max(0, Math.min(2, prefs.getInt("pref_buffer", 1))); }
     public synchronized void setBufferMode(int m) { prefs.edit().putInt("pref_buffer", m).apply(); }
-    public synchronized boolean isCatalogHidden(String key) {
-        return prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()).contains(key);
+    private Set<String> getHiddenCatalogsInternal() {
+        if (cachedHiddenCatalogs == null) {
+            cachedHiddenCatalogs = new HashSet<>(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()));
+        }
+        return cachedHiddenCatalogs;
     }
+
+    public synchronized boolean isCatalogHidden(String key) {
+        return getHiddenCatalogsInternal().contains(key);
+    }
+
     public synchronized void setCatalogHidden(String key, boolean hidden) {
-        Set<String> set = new HashSet<>(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()));
+        Set<String> set = new HashSet<>(getHiddenCatalogsInternal());
         if (hidden) set.add(key);
         else set.remove(key);
+        cachedHiddenCatalogs = set;
+        prefs.edit().putStringSet("pref_hidden_catalogs", set).apply();
+    }
+
+    public synchronized void setManyCatalogsHidden(List<String> keys, boolean hidden) {
+        if (keys == null || keys.isEmpty()) return;
+        Set<String> set = new HashSet<>(getHiddenCatalogsInternal());
+        for (String key : keys) {
+            if (hidden) set.add(key);
+            else set.remove(key);
+        }
+        cachedHiddenCatalogs = set;
         prefs.edit().putStringSet("pref_hidden_catalogs", set).apply();
     }
 
     public synchronized void resetSettings() {
+        cachedHiddenCatalogs = new HashSet<>();
         prefs.edit()
+            .remove("pref_theme_mode")
             .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
             .remove("pref_hide_watched").remove("pref_compact_posters")
             .remove("pref_stream_sort").remove("pref_library_sort")
@@ -447,6 +504,7 @@ public final class LibraryStore {
             root.put("watched", watchedArr);
 
             JSONObject settings = new JSONObject();
+            settings.put("themeMode", getThemeMode());
             settings.put("shelfRows", getShelfRows());
             settings.put("autoRotateHero", getAutoRotateHero());
             settings.put("hideWatched", getHideWatched());
@@ -466,7 +524,7 @@ public final class LibraryStore {
             settings.put("aspect", getAspectMode());
             settings.put("buffer", getBufferMode());
             settings.put("hiddenCatalogs",
-                new JSONArray(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>())));
+                new JSONArray(getHiddenCatalogsInternal()));
             root.put("settings", settings);
             return root.toString(2);
         } catch (Throwable t) {
@@ -492,9 +550,14 @@ public final class LibraryStore {
                 ed.putStringSet(KEY_WATCHED, wSet);
             }
             ed.apply();
+            cachedSaved = null;
+            cachedProgress = null;
+            cachedCollections = null;
+            cachedWatched = null;
 
             JSONObject settings = root.optJSONObject("settings");
             if (settings != null) {
+                setThemeMode(settings.optString("themeMode", "auto"));
                 setShelfRows(settings.optInt("shelfRows", 1));
                 setAutoRotateHero(settings.optBoolean("autoRotateHero", true));
                 setHideWatched(settings.optBoolean("hideWatched", false));
@@ -517,6 +580,7 @@ public final class LibraryStore {
                 if (hidden != null) {
                     Set<String> keys = new HashSet<>();
                     for (int i = 0; i < hidden.length(); i++) keys.add(hidden.optString(i, ""));
+                    cachedHiddenCatalogs = keys;
                     prefs.edit().putStringSet("pref_hidden_catalogs", keys).apply();
                 }
             }
@@ -537,6 +601,7 @@ public final class LibraryStore {
     }
 
     private void saveCollections(List<CollectionItem> list) {
+        cachedCollections = list;
         try {
             JSONArray arr = new JSONArray();
             for (CollectionItem c : list) {

@@ -72,6 +72,9 @@ public final class StremioExtension {
     private static volatile long lastOpenElapsedMs = 0L;
     private static volatile long lastBindElapsedMs = 0L;
     private static volatile boolean missedHeaderReported = false;
+    private static volatile String cachedResPkg = null;
+    private static volatile int[] cachedLogoResIds = null;
+    private static volatile int[] cachedHeaderResIds = null;
 
     private static final String[] HEADER_ID_CANDIDATES = {
         "toolbar", "app_bar_layout", "appbar_layout", "action_bar", "toolbar_container"
@@ -211,6 +214,8 @@ public final class StremioExtension {
 
             float density = activity.getResources().getDisplayMetrics().density;
             int screenW = activity.getResources().getDisplayMetrics().widthPixels;
+            // Fast reject before inspecting window insets or walking the view tree
+            if (rawX < 0 || rawX > screenW * 0.46f || rawY < 0 || rawY > 152f * density) return false;
             int statusBarH = getStatusBarHeight(activity);
 
             int minZoneY = Math.max(0, statusBarH - Math.round(8 * density));
@@ -390,9 +395,33 @@ public final class StremioExtension {
         return false;
     }
 
+    private static void ensureCachedResIds(Context ctx) {
+        String pkg = ctx.getPackageName();
+        if (pkg.equals(cachedResPkg) && cachedLogoResIds != null && cachedHeaderResIds != null) return;
+        java.util.ArrayList<Integer> logos = new java.util.ArrayList<>();
+        for (String name : LOGO_ID_CANDIDATES) {
+            int id = ctx.getResources().getIdentifier(name, "id", pkg);
+            if (id != 0) logos.add(id);
+        }
+        java.util.ArrayList<Integer> headers = new java.util.ArrayList<>();
+        for (String name : HEADER_ID_CANDIDATES) {
+            int id = ctx.getResources().getIdentifier(name, "id", pkg);
+            if (id != 0) headers.add(id);
+        }
+        int[] logoArr = new int[logos.size()];
+        for (int i = 0; i < logos.size(); i++) logoArr[i] = logos.get(i);
+        int[] headerArr = new int[headers.size()];
+        for (int i = 0; i < headers.size(); i++) headerArr[i] = headers.get(i);
+        cachedLogoResIds = logoArr;
+        cachedHeaderResIds = headerArr;
+        cachedResPkg = pkg;
+    }
+
     private static View findLogoById(ViewGroup root) {
         Context ctx = root.getContext();
-        String pkgName = ctx.getPackageName();
+        ensureCachedResIds(ctx);
+        int[] ids = cachedLogoResIds;
+        if (ids == null || ids.length == 0) return null;
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         float density = ctx.getResources().getDisplayMetrics().density;
         int statusBarH = getStatusBarHeight(ctx);
@@ -401,9 +430,7 @@ public final class StremioExtension {
         // Premium and custom header art is much wider than the stock logo
         int maxRight = Math.round(screenW * 0.70f);
 
-        for (String name : LOGO_ID_CANDIDATES) {
-            int resId = ctx.getResources().getIdentifier(name, "id", pkgName);
-            if (resId == 0) continue;
+        for (int resId : ids) {
             View found = root.findViewById(resId);
             if (found != null && isActuallyVisible(found) && isInsideTopLeftZone(found, maxRight, minY, maxY)) {
                 return found;
@@ -414,10 +441,11 @@ public final class StremioExtension {
 
     private static boolean hasVisibleHeaderBar(ViewGroup root, int statusBarH, float density) {
         Context ctx = root.getContext();
+        ensureCachedResIds(ctx);
+        int[] ids = cachedHeaderResIds;
+        if (ids == null || ids.length == 0) return false;
         Rect r = new Rect();
-        for (String name : HEADER_ID_CANDIDATES) {
-            int resId = ctx.getResources().getIdentifier(name, "id", ctx.getPackageName());
-            if (resId == 0) continue;
+        for (int resId : ids) {
             View bar = root.findViewById(resId);
             if (bar != null && isActuallyVisible(bar) && getScreenRect(bar, r)
                 && r.bottom > statusBarH && r.top <= statusBarH + Math.round(16 * density)) {
@@ -540,9 +568,36 @@ public final class StremioExtension {
             int nightMask = context.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK;
             boolean isDark = (nightMask == Configuration.UI_MODE_NIGHT_YES);
+
+            // YouTube supports in-app Dark Mode independent of the Android system theme.
+            // Sample the actual Activity window/root ColorDrawable luminance when available.
+            if (context instanceof Activity activity && activity.getWindow() != null) {
+                Integer bg = extractSolidBg(activity.getWindow().getDecorView());
+                if (bg == null) {
+                    View content = activity.findViewById(android.R.id.content);
+                    if (content != null) bg = extractSolidBg(content);
+                    if (bg == null && content instanceof ViewGroup vg && vg.getChildCount() > 0) {
+                        bg = extractSolidBg(vg.getChildAt(0));
+                    }
+                }
+                if (bg != null) {
+                    isDark = HostUiBridge.isColorDark(bg);
+                }
+            }
+
             SharedPreferences prefs = context.getSharedPreferences(PREF_HOST, Context.MODE_PRIVATE);
             prefs.edit().putBoolean(KEY_DARK_MODE, isDark).apply();
         } catch (Throwable ignored) {}
+    }
+
+    private static Integer extractSolidBg(View view) {
+        if (view == null) return null;
+        Drawable d = view.getBackground();
+        if (d instanceof android.graphics.drawable.ColorDrawable cd) {
+            int color = cd.getColor();
+            if (android.graphics.Color.alpha(color) > 200) return color;
+        }
+        return null;
     }
 
     public static boolean isDarkMode(Context context) {

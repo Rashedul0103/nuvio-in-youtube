@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.view.View;
@@ -13,7 +14,6 @@ import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -41,6 +41,8 @@ public final class PosterLoader {
     private static final long DISK_MAX_BYTES = 50L * 1024L * 1024L;
     private static final String DISK_DIR = "tubestream_posters";
 
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static volatile File cachedDiskDir;
     // Saved posters never wait behind downloads
     private static final ExecutorService DISK_POOL = Executors.newFixedThreadPool(2);
     private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(6);
@@ -80,6 +82,7 @@ public final class PosterLoader {
         private final String url;
         private final String key;
         private final int reqW;
+        private long lastCheckMs = 0L;
 
         Waiter(ImageView target, String url, String key, int reqW) {
             this.target = target;
@@ -91,31 +94,51 @@ public final class PosterLoader {
         void start() {
             target.addOnAttachStateChangeListener(this);
             if (target.isAttachedToWindow()) {
+                if (isNearScreen(target)) {
+                    fetch(target, url, key, reqW);
+                    return;
+                }
                 target.getViewTreeObserver().addOnPreDrawListener(this);
-                target.invalidate();
             }
         }
 
         private void stop() {
             target.removeOnAttachStateChangeListener(this);
-            target.getViewTreeObserver().removeOnPreDrawListener(this);
+            ViewTreeObserver vto = target.getViewTreeObserver();
+            if (vto.isAlive()) vto.removeOnPreDrawListener(this);
         }
 
         @Override
         public void onViewAttachedToWindow(View v) {
-            target.getViewTreeObserver().addOnPreDrawListener(this);
+            if (!key.equals(target.getTag())) {
+                stop();
+                return;
+            }
+            if (isNearScreen(target)) {
+                stop();
+                fetch(target, url, key, reqW);
+                return;
+            }
+            ViewTreeObserver vto = target.getViewTreeObserver();
+            if (vto.isAlive()) vto.addOnPreDrawListener(this);
         }
 
         @Override
         public void onViewDetachedFromWindow(View v) {
-            target.getViewTreeObserver().removeOnPreDrawListener(this);
+            ViewTreeObserver vto = target.getViewTreeObserver();
+            if (vto.isAlive()) vto.removeOnPreDrawListener(this);
         }
 
         @Override
         public boolean onPreDraw() {
             if (!key.equals(target.getTag())) {
                 stop();
-            } else if (isNearScreen(target)) {
+                return true;
+            }
+            long now = SystemClock.uptimeMillis();
+            if (lastCheckMs != 0L && now - lastCheckMs < 64L) return true;
+            lastCheckMs = now;
+            if (isNearScreen(target)) {
                 stop();
                 fetch(target, url, key, reqW);
             }
@@ -197,15 +220,46 @@ public final class PosterLoader {
         } catch (Throwable ignored) {}
     }
 
+    /** Returns {fileCount, totalBytes} for the poster disk cache. */
+    public static long[] getCacheStats(Context context) {
+        long count = 0L;
+        long bytes = 0L;
+        try {
+            File dir = getDiskDir(context);
+            File[] files = dir != null ? dir.listFiles() : null;
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile()) {
+                        count++;
+                        bytes += f.length();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new long[]{count, bytes};
+    }
+
+    private static File getDiskDir(Context ctx) {
+        File dir = cachedDiskDir;
+        if (dir != null) return dir;
+        dir = new File(ctx.getApplicationContext().getCacheDir(), DISK_DIR);
+        if (!dir.exists()) dir.mkdirs();
+        cachedDiskDir = dir;
+        return dir;
+    }
+
     private static File diskFile(Context ctx, String url) {
         try {
-            File dir = new File(ctx.getCacheDir(), DISK_DIR);
-            if (!dir.exists()) dir.mkdirs();
+            File dir = getDiskDir(ctx);
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(url.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (int i = 0; i < 16; i++) hex.append(String.format("%02x", digest[i]));
-            return new File(dir, hex + ".img");
+            char[] hex = new char[32];
+            for (int i = 0; i < 16; i++) {
+                int v = digest[i] & 0xFF;
+                hex[i * 2] = HEX[v >>> 4];
+                hex[i * 2 + 1] = HEX[v & 0x0F];
+            }
+            return new File(dir, new String(hex) + ".img");
         } catch (Throwable t) {
             return null;
         }
@@ -218,11 +272,18 @@ public final class PosterLoader {
             f.delete();
             return null;
         }
-        try (FileInputStream fis = new FileInputStream(f); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = fis.read(buf)) != -1) out.write(buf, 0, n);
-            return decodeSampled(out.toByteArray(), reqWidth);
+        try {
+            String path = f.getPath();
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0) return null;
+            int sample = 1;
+            while (bounds.outWidth / sample > reqWidth * 2) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            return BitmapFactory.decodeFile(path, opts);
         } catch (Throwable t) {
             return null;
         }
@@ -250,7 +311,7 @@ public final class PosterLoader {
 
     private static void trimDiskCache(Context ctx) {
         try {
-            File dir = new File(ctx.getCacheDir(), DISK_DIR);
+            File dir = getDiskDir(ctx);
             File[] files = dir.listFiles();
             if (files == null || files.length < 40) return;
             long total = 0L;

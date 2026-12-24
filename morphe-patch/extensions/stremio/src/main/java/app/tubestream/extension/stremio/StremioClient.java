@@ -1,6 +1,7 @@
 package app.tubestream.extension.stremio;
 
 import android.content.Context;
+import android.util.LruCache;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -21,21 +22,33 @@ import java.util.List;
 
 /**
  * Zero-dependency Stremio addon protocol client using Android's built-in org.json.
- * Features disk TTL caching (catalogs: 15 min, meta/manifests: 1 hr; streams never cached),
+ * Features in-memory LRU + disk TTL caching (catalogs: 15 min, meta/manifests: 1 hr; streams never cached),
  * tight connect/read timeouts so one slow addon never stalls the UI, proxyHeaders forwarding,
  * and strict direct HTTP/HTTPS filtering (torrents/infoHash skipped).
  * Manifest URLs and private headers/tokens are never logged.
  */
 public final class StremioClient {
-    private static final int CONNECT_TIMEOUT_MS = Math.min(5000, 12000);
-    private static final int READ_TIMEOUT_MS = Math.min(9000, 12000);
+    private static final int CONNECT_TIMEOUT_MS = 4500;
+    private static final int READ_TIMEOUT_MS = 8000;
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
     private static final String CACHE_DIR = "tubestream_json_cache";
     private static final int MAX_REDIRECTS = 5;
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
+    private static final class MemEntry {
+        final JSONObject data;
+        final long storedAtMs;
+        MemEntry(JSONObject data, long storedAtMs) {
+            this.data = data;
+            this.storedAtMs = storedAtMs;
+        }
+    }
+
+    private static final LruCache<String, MemEntry> MEM_CACHE = new LruCache<>(48);
     private File cacheDir;
+    private volatile boolean cacheDirReady = false;
     private volatile long expireBeforeMs = 0L;
 
     /** Makes the next requests go to the network; saved copies remain the offline fallback. */
@@ -48,11 +61,12 @@ public final class StremioClient {
     public StremioClient(Context context) {
         if (context != null) {
             this.cacheDir = new File(context.getApplicationContext().getCacheDir(), CACHE_DIR);
-            if (!this.cacheDir.exists()) this.cacheDir.mkdirs();
+            if (this.cacheDir.exists() || this.cacheDir.mkdirs()) this.cacheDirReady = true;
         }
     }
 
     public static void clearCache(Context context) {
+        MEM_CACHE.evictAll();
         try {
             File dir = new File(context.getCacheDir(), CACHE_DIR);
             File[] files = dir.listFiles();
@@ -60,6 +74,25 @@ public final class StremioClient {
                 for (File f : files) f.delete();
             }
         } catch (Throwable ignored) {}
+    }
+
+    /** Returns {fileCount, totalBytes} for the disk JSON cache. */
+    public static long[] getCacheStats(Context context) {
+        long count = 0L;
+        long bytes = 0L;
+        try {
+            File dir = new File(context.getCacheDir(), CACHE_DIR);
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.isFile()) {
+                        count++;
+                        bytes += f.length();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new long[]{count, bytes};
     }
 
     public static final class Result<T> {
@@ -145,8 +178,15 @@ public final class StremioClient {
     }
 
     private JSONObject peek(String url) {
+        MemEntry mem = MEM_CACHE.get(url);
+        if (mem != null) return mem.data;
         File f = cacheFile(url);
-        return f != null && f.exists() ? readCacheFile(f) : null;
+        if (f != null && f.exists()) {
+            JSONObject disk = readCacheFile(f);
+            if (disk != null) MEM_CACHE.put(url, new MemEntry(disk, f.lastModified()));
+            return disk;
+        }
+        return null;
     }
 
     public Result<JSONObject> testManifestConnection(String manifestUrl) {
@@ -316,19 +356,35 @@ public final class StremioClient {
     }
 
     private Result<JSONObject> getJsonCached(String url, long ttlMs) {
+        long now = System.currentTimeMillis();
+        MemEntry mem = MEM_CACHE.get(url);
+        if (mem != null && mem.storedAtMs >= expireBeforeMs && (now - mem.storedAtMs) < ttlMs) {
+            return Result.ok(mem.data);
+        }
         File f = cacheFile(url);
-        if (f != null && f.exists() && f.lastModified() >= expireBeforeMs
-            && (System.currentTimeMillis() - f.lastModified()) < ttlMs) {
-            JSONObject cached = readCacheFile(f);
-            if (cached != null) return Result.ok(cached);
+        if (f != null && f.exists()) {
+            long mod = f.lastModified();
+            if (mod >= expireBeforeMs && (now - mod) < ttlMs) {
+                JSONObject cached = readCacheFile(f);
+                if (cached != null) {
+                    MEM_CACHE.put(url, new MemEntry(cached, mod));
+                    return Result.ok(cached);
+                }
+            }
         }
         Result<JSONObject> fresh = getJson(url);
-        if (fresh.data != null && f != null) {
-            writeCacheFile(f, fresh.data.toString());
-        } else if (fresh.data == null && f != null && f.exists()) {
+        if (fresh.data != null) {
+            MEM_CACHE.put(url, new MemEntry(fresh.data, System.currentTimeMillis()));
+            if (f != null) writeCacheFile(f, fresh.data.toString());
+        } else if (mem != null) {
+            return Result.stale(mem.data);
+        } else if (f != null && f.exists()) {
             // Serve stale cache gracefully if addon is temporarily offline
             JSONObject stale = readCacheFile(f);
-            if (stale != null) return Result.stale(stale);
+            if (stale != null) {
+                MEM_CACHE.put(url, new MemEntry(stale, f.lastModified()));
+                return Result.stale(stale);
+            }
         }
         return fresh;
     }
@@ -336,22 +392,32 @@ public final class StremioClient {
     private File cacheFile(String url) {
         if (cacheDir == null) return null;
         try {
-            if (!cacheDir.exists()) cacheDir.mkdirs();
+            if (!cacheDirReady) {
+                if (cacheDir.exists() || cacheDir.mkdirs()) cacheDirReady = true;
+            }
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(url.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (int i = 0; i < 16; i++) hex.append(String.format("%02x", digest[i]));
-            return new File(cacheDir, hex + ".json");
+            char[] hex = new char[32];
+            for (int i = 0; i < 16; i++) {
+                int v = digest[i] & 0xFF;
+                hex[i * 2] = HEX[v >>> 4];
+                hex[i * 2 + 1] = HEX[v & 0x0F];
+            }
+            return new File(cacheDir, new String(hex) + ".json");
         } catch (Throwable t) {
             return null;
         }
     }
 
     private JSONObject readCacheFile(File f) {
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line);
+        try (BufferedReader r = new BufferedReader(
+            new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8), 16384
+        )) {
+            int est = (int) Math.min(Math.max(f.length(), 1024L), 256 * 1024L);
+            StringBuilder sb = new StringBuilder(est);
+            char[] buf = new char[8192];
+            int n;
+            while ((n = r.read(buf)) != -1) sb.append(buf, 0, n);
             return new JSONObject(sb.toString());
         } catch (Throwable t) {
             return null;
@@ -448,16 +514,18 @@ public final class StremioClient {
                 if (code < 200 || code >= 300) {
                     return Result.fail("Addon returned HTTP " + code);
                 }
-                StringBuilder body = new StringBuilder();
+                StringBuilder body = new StringBuilder(16384);
                 try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8), 16384
                 )) {
-                    String line;
-                    int total = 0;
-                    while ((line = reader.readLine()) != null) {
-                        total += line.getBytes(StandardCharsets.UTF_8).length + 1;
-                        if (total > 5 * 1024 * 1024) return Result.fail("Addon response exceeded 5 MB limit.");
-                        body.append(line);
+                    char[] buf = new char[8192];
+                    int n;
+                    int totalChars = 0;
+                    int maxChars = 5 * 1024 * 1024;
+                    while ((n = reader.read(buf)) != -1) {
+                        totalChars += n;
+                        if (totalChars > maxChars) return Result.fail("Addon response exceeded 5 MB limit.");
+                        body.append(buf, 0, n);
                     }
                 }
                 reusable = true; // fully read: keep the socket for the next request
