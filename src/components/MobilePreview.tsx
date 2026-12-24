@@ -279,10 +279,14 @@ export function MobilePreview({
   const [streams, setStreams] = useState<ResolvedHttpStream[]>([]);
   const [streamFilter, setStreamFilter] = useState<string>('all');
   const [skippedTorrents, setSkippedTorrents] = useState(0);
+  const [skippedExternal, setSkippedExternal] = useState(0);
   const [streamErrors, setStreamErrors] = useState<{ addonName: string; message: string }[]>([]);
   const [streamsLoading, setStreamsLoading] = useState(false);
   const [streamActionTarget, setStreamActionTarget] = useState<ResolvedHttpStream | null>(null);
   const [streamActionNotice, setStreamActionNotice] = useState<string | null>(null);
+  const [previewDownloads, setPreviewDownloads] = useState<
+    Array<{ id: string; title: string; quality: string; addonName: string; status: 'queued' | 'downloading' | 'completed'; pct: number; wifiOnly: boolean }>
+  >([]);
   const streamLongPressRef = useRef<number | null>(null);
   const streamLongPressedRef = useRef(false);
 
@@ -772,13 +776,15 @@ export function MobilePreview({
     setStreams([]);
     setStreamFilter('all');
     setSkippedTorrents(0);
+    setSkippedExternal(0);
     setStreamErrors([]);
     setStreamsLoading(true);
 
     const result = await fetchStreamsFromAddons(addons, targetItem.type, videoId);
     if (requestId !== streamsRequestIdRef.current) return;
     setStreams(result.streams);
-    setSkippedTorrents(result.skippedNonHttpCount);
+    setSkippedTorrents(result.skippedTorrentsCount);
+    setSkippedExternal(result.skippedExternalCount);
     setStreamErrors(result.addonErrors);
     setStreamsLoading(false);
   };
@@ -1108,7 +1114,7 @@ export function MobilePreview({
                     setStremioTab('home');
                     setSelectedPreview(null);
                   }}
-                  aria-label="Open Nuvio / Stremio"
+                  aria-label="Open TubeStream"
                   className="flex items-center gap-2 min-w-0 cursor-pointer"
                 >
                   <div className="h-5 w-7 rounded-[5px] bg-[var(--yt-accent)] flex items-center justify-center shrink-0">
@@ -1181,7 +1187,7 @@ export function MobilePreview({
                 {selectedPreview
                   ? selectedPreview.name
                   : stremioTab === 'home'
-                  ? 'Nuvio'
+                  ? 'TubeStream'
                   : stremioTab === 'search'
                   ? 'Search'
                   : stremioTab === 'library'
@@ -1231,10 +1237,10 @@ export function MobilePreview({
             <div className="p-4 space-y-4">
               <div className="rounded-xl bg-[var(--yt-surface)] p-4 space-y-2.5">
                 <p className="text-sm font-semibold">
-                  'Tap the top-left YouTube logo'
+                  Tap the top-left YouTube logo
                 </p>
                 <p className="text-xs text-[var(--yt-muted)] leading-relaxed">
-                  'Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens Nuvio directly.'
+                  Zero visual changes — keeps YouTube, Premium, or any custom Morphe logo untouched. Tapping it opens TubeStream directly.
                 </p>
                 <button
                   onClick={() => {
@@ -1243,7 +1249,7 @@ export function MobilePreview({
                   }}
                   className="h-9 px-3.5 rounded-lg bg-[var(--yt-accent)] hover:bg-[#E0002D] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                 >
-                  Open Nuvio Home
+                  Open TubeStream Home
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -1283,7 +1289,7 @@ export function MobilePreview({
                     <Puzzle className="h-4.5 w-4.5" />
                   </div>
                   <div>
-                    <p className="text-sm font-semibold">Nuvio / Stremio</p>
+                    <p className="text-sm font-semibold">TubeStream</p>
                     <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
                       {addons.length} addon{addons.length === 1 ? '' : 's'} · {library.length} saved
                     </p>
@@ -1721,9 +1727,22 @@ export function MobilePreview({
                       ))}
 
                       {!searchLoading && searchResults.length === 0 && (
-                        <p className="text-xs text-[var(--yt-muted)] text-center py-6">
-                          No matching titles returned across your addons.
-                        </p>
+                        <div className="text-center py-6 space-y-2.5">
+                          <p className="text-xs text-[var(--yt-muted)]">
+                            {searchErrors.length > 0
+                              ? 'Search timed out or addons were unreachable.'
+                              : 'No matching titles returned across your addons.'}
+                          </p>
+                          {searchErrors.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => executeSearch(searchQuery, true)}
+                              className="h-8 px-3 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-xs font-medium"
+                            >
+                              Retry search
+                            </button>
+                          )}
+                        </div>
                       )}
 
                       <div className="grid grid-cols-3 gap-2.5">
@@ -2101,6 +2120,84 @@ export function MobilePreview({
                         </div>
                       </div>
                     )}
+
+                    {/* Downloads tracker inside Library tab */}
+                    <div className="px-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-[13px] font-semibold tracking-tight">Downloads</h3>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLayoutPrefs((p) => ({
+                              ...p,
+                              wifiOnlyDownloads: !(p.wifiOnlyDownloads ?? true),
+                            }))
+                          }
+                          className={`h-6 px-2.5 rounded-md text-[10.5px] font-medium border transition-colors ${
+                            (layoutPrefs.wifiOnlyDownloads ?? true)
+                              ? 'border-[var(--yt-accent)]/40 text-[var(--yt-accent)] bg-[var(--yt-accent)]/10'
+                              : 'border-[var(--yt-border)] text-[var(--yt-muted)]'
+                          }`}
+                        >
+                          Wi-Fi only: {(layoutPrefs.wifiOnlyDownloads ?? true) ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                      {previewDownloads.length === 0 ? (
+                        <div className="rounded-xl bg-[var(--yt-surface)] px-3 py-2.5 text-[11px] text-[var(--yt-muted)]">
+                          No downloads yet. Long-press (or right-click) any source on a Details page to save it offline.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {previewDownloads.map((dl) => (
+                            <div
+                              key={dl.id}
+                              className="rounded-xl bg-[var(--yt-surface)] p-2.5 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[11.5px] font-medium truncate">{dl.title}</p>
+                                <span
+                                  className={`text-[10px] font-semibold shrink-0 tabular-nums ${
+                                    dl.status === 'completed'
+                                      ? 'text-emerald-500'
+                                      : 'text-[var(--yt-accent)]'
+                                  }`}
+                                >
+                                  {dl.status === 'completed'
+                                    ? 'Completed'
+                                    : dl.status === 'queued'
+                                    ? dl.wifiOnly
+                                      ? 'Queued (Wi-Fi)'
+                                      : 'Queued'
+                                    : `Downloading ${dl.pct}%`}
+                                </span>
+                              </div>
+                              <p className="text-[10.5px] text-[var(--yt-muted)] truncate">
+                                {dl.quality} · {dl.addonName}
+                              </p>
+                              {dl.status !== 'completed' && (
+                                <div className="h-1.5 rounded-full bg-[var(--yt-border)] overflow-hidden">
+                                  <div
+                                    className="h-full bg-[var(--yt-accent)] transition-all"
+                                    style={{ width: `${Math.max(4, dl.pct)}%` }}
+                                  />
+                                </div>
+                              )}
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewDownloads((prev) => prev.filter((item) => item.id !== dl.id))
+                                  }
+                                  className="text-[10.5px] text-[var(--yt-muted)] hover:text-[var(--yt-text)]"
+                                >
+                                  {dl.status === 'completed' ? 'Remove' : 'Cancel'}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
 
                     {/* Collections Row */}
                     <div className="space-y-2">
@@ -2498,6 +2595,17 @@ export function MobilePreview({
                           className="accent-[var(--yt-accent)] h-4 w-4"
                         />
                       </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Wi-Fi only downloads</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.wifiOnlyDownloads ?? true}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, wifiOnlyDownloads: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
                     </div>
                     <p className="text-[10.5px] text-[var(--yt-muted)]">
                       Subtitles (size & sync), playback speed, screen lock, and swipe controls live inside the player overlay.
@@ -2535,7 +2643,15 @@ export function MobilePreview({
                     {addonInstallError && (
                       <div className="p-2.5 rounded-lg bg-[var(--yt-accent)]/10 text-[#FF4E45] text-[11px] flex items-start gap-2">
                         <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                        <span>{addonInstallError}</span>
+                        <span className="flex-1">{addonInstallError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setAddonInstallError(null)}
+                          aria-label="Dismiss error"
+                          className="text-[#FF4E45] hover:opacity-80 shrink-0"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     )}
                   </div>
@@ -3050,18 +3166,31 @@ export function MobilePreview({
                 {!streamsLoading && hasStreamAddon && streams.length === 0 && (
                   <div className="py-5 text-center space-y-1">
                     <p className="text-xs font-medium">No direct HTTP streams available</p>
-                    {skippedTorrents > 0 && (
+                    {(skippedTorrents > 0 || skippedExternal > 0) && (
                       <p className="text-[11px] text-[var(--yt-muted)] tabular-nums">
-                        {skippedTorrents} torrent/P2P result{skippedTorrents === 1 ? '' : 's'} filtered out.
+                        Filtered out{' '}
+                        {[
+                          skippedTorrents > 0 ? `${skippedTorrents} P2P` : '',
+                          skippedExternal > 0 ? `${skippedExternal} external` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                        .
                       </p>
                     )}
                   </div>
                 )}
 
-                {!streamsLoading && skippedTorrents > 0 && streams.length > 0 && (
+                {!streamsLoading && (skippedTorrents > 0 || skippedExternal > 0) && streams.length > 0 && (
                   <p className="text-[10px] text-[var(--yt-muted)] tabular-nums px-1">
-                    Showing direct HTTP/debrid only · {skippedTorrents} torrent link
-                    {skippedTorrents === 1 ? '' : 's'} skipped
+                    Showing direct HTTP/debrid only ·{' '}
+                    {[
+                      skippedTorrents > 0 ? `${skippedTorrents} P2P` : '',
+                      skippedExternal > 0 ? `${skippedExternal} external` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}{' '}
+                    skipped
                   </p>
                 )}
 
@@ -3166,6 +3295,20 @@ export function MobilePreview({
                       if (cleanUrl.endsWith('.m3u8') || cleanUrl.endsWith('.mpd')) {
                         setStreamActionNotice('HLS/DASH playlists (.m3u8/.mpd) cannot be saved as a single file with DownloadManager.');
                       } else {
+                        const wifiOnly = layoutPrefs.wifiOnlyDownloads ?? true;
+                        const dlId = `dl-${Date.now()}`;
+                        setPreviewDownloads((prev) => [
+                          {
+                            id: dlId,
+                            title: streamSheetTarget.label || 'Video',
+                            quality: target.quality,
+                            addonName: target.addonName,
+                            status: wifiOnly ? 'queued' : 'downloading',
+                            pct: 12,
+                            wifiOnly,
+                          },
+                          ...prev.slice(0, 14),
+                        ]);
                         const a = document.createElement('a');
                         a.href = target.url;
                         a.target = '_blank';
@@ -3174,14 +3317,20 @@ export function MobilePreview({
                         document.body.appendChild(a);
                         a.click();
                         a.remove();
-                        setStreamActionNotice('On Android, this queues in DownloadManager → Downloads.');
+                        setStreamActionNotice(
+                          wifiOnly
+                            ? 'Queued (Wi-Fi only) · Track in Library → Downloads.'
+                            : 'Downloading · Track in Library → Downloads.'
+                        );
                       }
                       window.setTimeout(() => setStreamActionNotice(null), 3500);
                     }}
                     className="w-full h-9 px-3 rounded-lg bg-[var(--yt-accent)] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Download to Downloads
+                    {(layoutPrefs.wifiOnlyDownloads ?? true)
+                      ? 'Download (Wi-Fi only)'
+                      : 'Download (Wi-Fi + mobile)'}
                   </button>
                   <button
                     type="button"
@@ -3310,7 +3459,7 @@ export function MobilePreview({
           </div>
         ) : (
           <nav
-            aria-label="Nuvio navigation"
+            aria-label="TubeStream navigation"
             className="h-12 border-t border-[var(--yt-border)] bg-[var(--yt-bg)] px-1 flex items-center justify-around shrink-0"
           >
             {(

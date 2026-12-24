@@ -31,6 +31,7 @@ export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   librarySort: 'recent',
   doubleTapSeekSec: 10,
   autoExternalOnError: false,
+  wifiOnlyDownloads: true,
 };
 
 export const DEFAULT_PATCH_CONFIG: PatchConfig = {

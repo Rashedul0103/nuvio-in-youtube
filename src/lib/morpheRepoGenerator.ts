@@ -23,8 +23,8 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       label: 'Extension Java bytecode (dex)',
       kb: reuseHostPlayer ? 48 : 56,
       note: reuseHostPlayer
-        ? 'Full Nuvio-style UI + caching + backup + Android VideoView/external player fallback (no Media3)'
-        : 'Full Nuvio-style UI + caching + SAF backup + Media3 player wrapper',
+        ? 'Full TubeStream UI + caching + backup + Android VideoView/external player fallback (no Media3)'
+        : 'Full TubeStream UI + caching + SAF backup + Media3 player wrapper',
     },
     {
       label: 'JSON parser',
@@ -396,7 +396,7 @@ group = "${pkg}"
 patches {
     about {
         name = "TubeStream Stremio Patch"
-        description = "Update-safe Stremio addon browser with Nuvio-style UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore (${sizeEst.formattedTotal})."
+        description = "Update-safe Stremio addon browser with TubeStream UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore (${sizeEst.formattedTotal})."
         source = "https://github.com/${owner}/${repo}.git"
         author = "${author}"
         contact = "https://github.com/${owner}/${repo}/issues"
@@ -478,7 +478,7 @@ ${manifestSnippet}
 @Suppress("unused")
 val stremioIntegrationPatch = bytecodePatch(
     name = "Stremio inside YouTube",
-    description = "Update-safe (${sizeEst.formattedTotal}) Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
+    description = "Update-safe (${sizeEst.formattedTotal}) Stremio addon browser with TubeStream UI, Media3 ExoPlayer, caching, and backup/restore.",
     default = true
 ) {
     compatibleWith(

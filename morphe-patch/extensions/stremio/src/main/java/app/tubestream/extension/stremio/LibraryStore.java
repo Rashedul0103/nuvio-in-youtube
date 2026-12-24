@@ -24,6 +24,7 @@ public final class LibraryStore {
     private static final String KEY_WATCHED = "watched_episodes";
     private static final String KEY_PROGRESS = "continue_watching_json";
     private static final String KEY_IMPORTED_COLLECTIONS = "imported_addon_collections_json";
+    private static final String KEY_DOWNLOADS = "downloads_json";
 
     public static final class SavedItem {
         public String id;
@@ -85,6 +86,17 @@ public final class LibraryStore {
         public long updatedAt;
     }
 
+    public static final class DownloadRecord {
+        public long downloadId;
+        public String fileName;
+        public String title;
+        public String quality;
+        public String addonName;
+        public String url;
+        public boolean usedAppFolder;
+        public long startedAtMs;
+    }
+
     private final SharedPreferences prefs;
     private Map<String, SavedItem> cachedSaved;
     private Map<String, ProgressItem> cachedProgress;
@@ -93,6 +105,7 @@ public final class LibraryStore {
     private Set<String> cachedWatched;
     private List<String> cachedRecentSearches;
     private Set<String> cachedHiddenCatalogs;
+    private List<DownloadRecord> cachedDownloads;
 
     public LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -421,6 +434,70 @@ public final class LibraryStore {
         prefs.edit().remove("recent_searches_json").apply();
     }
 
+    // ---- On-device downloads tracking ----
+    public synchronized List<DownloadRecord> getDownloads() {
+        if (cachedDownloads != null) return new ArrayList<>(cachedDownloads);
+        List<DownloadRecord> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(KEY_DOWNLOADS, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                long id = o.optLong("downloadId", -1L);
+                if (id < 0L) continue;
+                DownloadRecord r = new DownloadRecord();
+                r.downloadId = id;
+                r.fileName = o.optString("fileName", "video.mp4");
+                r.title = o.optString("title", r.fileName);
+                r.quality = o.optString("quality", "");
+                r.addonName = o.optString("addonName", "");
+                r.url = o.optString("url", "");
+                r.usedAppFolder = o.optBoolean("usedAppFolder", false);
+                r.startedAtMs = o.optLong("startedAtMs", 0L);
+                out.add(r);
+            }
+        } catch (Throwable ignored) {}
+        out.sort(Comparator.comparingLong((DownloadRecord r) -> r.startedAtMs).reversed());
+        cachedDownloads = out;
+        return new ArrayList<>(out);
+    }
+
+    public synchronized void addDownload(DownloadRecord record) {
+        if (record == null || record.downloadId < 0L) return;
+        List<DownloadRecord> list = new ArrayList<>(getDownloads());
+        list.removeIf(d -> d.downloadId == record.downloadId);
+        list.add(0, record);
+        if (list.size() > 30) list = new ArrayList<>(list.subList(0, 30));
+        saveDownloads(list);
+    }
+
+    public synchronized void removeDownload(long downloadId) {
+        List<DownloadRecord> list = new ArrayList<>(getDownloads());
+        if (list.removeIf(d -> d.downloadId == downloadId)) {
+            saveDownloads(list);
+        }
+    }
+
+    private void saveDownloads(List<DownloadRecord> list) {
+        cachedDownloads = list;
+        try {
+            JSONArray arr = new JSONArray();
+            for (DownloadRecord r : list) {
+                JSONObject o = new JSONObject();
+                o.put("downloadId", r.downloadId);
+                o.put("fileName", r.fileName != null ? r.fileName : "video.mp4");
+                o.put("title", r.title != null ? r.title : "");
+                o.put("quality", r.quality != null ? r.quality : "");
+                o.put("addonName", r.addonName != null ? r.addonName : "");
+                o.put("url", r.url != null ? r.url : "");
+                o.put("usedAppFolder", r.usedAppFolder);
+                o.put("startedAtMs", r.startedAtMs);
+                arr.put(o);
+            }
+            prefs.edit().putString(KEY_DOWNLOADS, arr.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
     // ---- Layout & playback preferences (synced with web preview Settings) ----
     public synchronized int getShelfRows() { return Math.max(1, Math.min(4, prefs.getInt("pref_shelf_rows", 1))); }
     public synchronized void setShelfRows(int n) { prefs.edit().putInt("pref_shelf_rows", Math.max(1, Math.min(4, n))).apply(); }
@@ -448,6 +525,8 @@ public final class LibraryStore {
     public synchronized void setRememberProgress(boolean v) { prefs.edit().putBoolean("pref_remember_progress", v).apply(); }
     public synchronized boolean getAutoExternalOnError() { return prefs.getBoolean("pref_auto_external_error", false); }
     public synchronized void setAutoExternalOnError(boolean v) { prefs.edit().putBoolean("pref_auto_external_error", v).apply(); }
+    public synchronized boolean getWifiOnlyDownloads() { return prefs.getBoolean("pref_wifi_only_downloads", true); }
+    public synchronized void setWifiOnlyDownloads(boolean v) { prefs.edit().putBoolean("pref_wifi_only_downloads", v).apply(); }
     public synchronized String getThemeMode() { return prefs.getString("pref_theme_mode", "auto"); }
     public synchronized void setThemeMode(String v) { prefs.edit().putString("pref_theme_mode", v != null ? v : "auto").apply(); }
 
@@ -509,6 +588,7 @@ public final class LibraryStore {
             .remove("pref_stream_sort").remove("pref_library_sort")
             .remove("pref_double_tap_seek").remove("pref_autoplay_next")
             .remove("pref_remember_progress").remove("pref_auto_external_error")
+            .remove("pref_wifi_only_downloads")
             .remove("pref_sub_size").remove("pref_sub_bg").remove("pref_sub_lang")
             .remove("pref_audio_lang").remove("pref_aspect")
             .remove("pref_sub_color").remove("pref_sub_bold").remove("pref_buffer")
@@ -547,6 +627,7 @@ public final class LibraryStore {
             settings.put("autoplayNext", getAutoplayNext());
             settings.put("rememberProgress", getRememberProgress());
             settings.put("autoExternalOnError", getAutoExternalOnError());
+            settings.put("wifiOnlyDownloads", getWifiOnlyDownloads());
             settings.put("subSize", getSubSizeIdx());
             settings.put("subColor", getSubColorIdx());
             settings.put("subBold", getSubBold());
@@ -600,6 +681,7 @@ public final class LibraryStore {
                 setAutoplayNext(settings.optBoolean("autoplayNext", true));
                 setRememberProgress(settings.optBoolean("rememberProgress", true));
                 setAutoExternalOnError(settings.optBoolean("autoExternalOnError", false));
+                setWifiOnlyDownloads(settings.optBoolean("wifiOnlyDownloads", true));
                 setSubSizeIdx(settings.optInt("subSize", 1));
                 setSubColorIdx(settings.optInt("subColor", 0));
                 setSubBold(settings.optBoolean("subBold", false));
@@ -661,7 +743,7 @@ public final class LibraryStore {
         } catch (Throwable ignored) {}
     }
 
-    // ==================== NUVIO / XPERIENCE ADDON COLLECTIONS ====================
+    // ==================== TUBESTREAM / ADDON COLLECTIONS ====================
     public synchronized List<AddonCollectionGroup> getImportedCollectionGroups() {
         if (cachedImportedCollections != null) return cachedImportedCollections;
         List<AddonCollectionGroup> out = new ArrayList<>();

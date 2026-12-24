@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -147,6 +148,21 @@ public final class StremioActivity extends Activity {
     private final List<Future<?>> activeSearchFutures = new ArrayList<>();
     private boolean homeStaleBannerShown = false;
     private final Map<String, String> addonTestStatus = new HashMap<>();
+    private boolean addonInstalling = false;
+    private String addonInstallError = "";
+    private String addonDraftUrl = "";
+    private LinearLayout libraryDownloadsWrap = null;
+    private final Runnable downloadsPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!"library".equals(activeTab) || activeCollectionId != null || activeDetails != null || isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (refreshLibraryDownloads()) {
+                main.postDelayed(this, 1500L);
+            }
+        }
+    };
     private Runnable pendingSearchRunnable = null;
     private int reloadGeneration = 0;
     private int searchGeneration = 0;
@@ -263,7 +279,7 @@ public final class StremioActivity extends Activity {
             );
             topBar.addView(backBtn);
 
-            headerTitle = label("Nuvio", 17, true, textPrimary);
+            headerTitle = label("TubeStream", 17, true, textPrimary);
             headerTitle.setIncludeFontPadding(false);
             headerTitle.setPadding(dp(6), 0, 0, 0);
             topBar.addView(headerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -337,7 +353,7 @@ public final class StremioActivity extends Activity {
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(dp(18), dp(28), dp(18), dp(24));
             TextView title = new TextView(this);
-            title.setText("Nuvio failed to open");
+            title.setText("TubeStream failed to open");
             title.setTextColor(Color.WHITE);
             title.setTextSize(18f);
             title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -432,6 +448,7 @@ public final class StremioActivity extends Activity {
     protected void onPause() {
         super.onPause();
         main.removeCallbacks(heroAutoAdvance);
+        main.removeCallbacks(downloadsPollRunnable);
         if (pendingSearchRunnable != null) {
             main.removeCallbacks(pendingSearchRunnable);
             pendingSearchRunnable = null;
@@ -447,6 +464,7 @@ public final class StremioActivity extends Activity {
         cancelActiveDetailsRequests();
         cancelActiveSearchRequests();
         main.removeCallbacks(heroAutoAdvance);
+        main.removeCallbacks(downloadsPollRunnable);
         main.removeCallbacks(ptrTimeoutRunnable);
         if (pendingSearchRunnable != null) {
             main.removeCallbacks(pendingSearchRunnable);
@@ -513,7 +531,7 @@ public final class StremioActivity extends Activity {
                 main.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (parsed.isEmpty()) {
-                        Toast.makeText(this, "No valid Nuvio collections found in file.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "No valid collections found in file.", Toast.LENGTH_LONG).show();
                     } else {
                         int folders = 0;
                         for (LibraryStore.AddonCollectionGroup g : parsed) folders += g.folders.size();
@@ -660,7 +678,10 @@ public final class StremioActivity extends Activity {
         activeDetails = null;
         activeAddonCollection = null;
         settingsPage = null;
-        if (!"library".equals(tab)) activeCollectionId = null;
+        if (!"library".equals(tab)) {
+            activeCollectionId = null;
+            main.removeCallbacks(downloadsPollRunnable);
+        }
         main.removeCallbacks(heroAutoAdvance);
         finishPullToRefresh();
         renderBottomNav();
@@ -1058,7 +1079,7 @@ public final class StremioActivity extends Activity {
                 renderSettingsTab();
                 break;
             default:
-                headerTitle.setText("Nuvio");
+                headerTitle.setText("TubeStream");
                 renderHomeTab();
                 break;
         }
@@ -1084,7 +1105,7 @@ public final class StremioActivity extends Activity {
             heroEmpty.setBackground(heroBg);
             heroEmpty.setPadding(dp(18), dp(22), dp(18), dp(20));
 
-            TextView eyebrow = label("NUVIO", 11, true, accentColor);
+            TextView eyebrow = label("TUBESTREAM", 11, true, accentColor);
             eyebrow.setIncludeFontPadding(false);
             eyebrow.setLetterSpacing(0.12f);
             heroEmpty.addView(eyebrow);
@@ -1708,8 +1729,9 @@ public final class StremioActivity extends Activity {
                 }
                 if (q.length() < 2) {
                     lastSearchQuery = "";
-                    contentSlot.removeAllViews();
-                    contentSlot.addView(label("Type at least 2 characters to search.", 12, false, textSecondary));
+                    // Keep Discover & recents visible instead of flashing an empty warning on 1 character.
+                    if (recentSlot.getChildCount() == 0) renderRecents.run();
+                    if (contentSlot.getChildCount() == 0) renderDiscoverSection(contentSlot);
                     return;
                 }
                 pendingSearchRunnable = () -> {
@@ -1871,10 +1893,20 @@ public final class StremioActivity extends Activity {
                 if (finalList.isEmpty()) {
                     statusTv.setVisibility(View.GONE);
                     resultsBox.removeAllViews();
-                    String msg = (finalFailed >= finalTotal && finalTotal > 0)
+                    boolean isTimeoutOrFail = finalFailed >= finalTotal && finalTotal > 0;
+                    String msg = isTimeoutOrFail
                         ? "Search timed out or addons were unreachable. Check your connection or try again."
                         : "No matches found across your addons.";
                     resultsBox.addView(label(msg, 13, false, textSecondary));
+                    if (isTimeoutOrFail) {
+                        Button retryBtn = outlineButton("Retry search");
+                        retryBtn.setOnClickListener(v -> executeSearch(target, query));
+                        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+                        );
+                        rLp.setMargins(0, dp(10), 0, 0);
+                        resultsBox.addView(retryBtn, rLp);
+                    }
                     return;
                 }
                 statusTv.setText(finalList.size() + " result" + (finalList.size() == 1 ? "" : "s"));
@@ -2088,13 +2120,46 @@ public final class StremioActivity extends Activity {
             bodyContainer.addView(hsv);
         }
 
-        // Imported & Addon Nuvio/Xperience Collections (one cover -> multiple catalogs)
+        // Downloads tracker & Wi-Fi only safeguard inside Library tab
+        LinearLayout dlHdr = new LinearLayout(this);
+        dlHdr.setOrientation(LinearLayout.HORIZONTAL);
+        dlHdr.setGravity(Gravity.CENTER_VERTICAL);
+        dlHdr.setPadding(0, dp(cw.isEmpty() ? 4 : 14), 0, dp(7));
+        dlHdr.addView(label("Downloads", 14, true, textPrimary),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final boolean wifiOnly = libraryStore.getWifiOnlyDownloads();
+        Button wifiChip = outlineButton(wifiOnly ? "Wi-Fi only: ON" : "Wi-Fi only: OFF");
+        wifiChip.setTextSize(11f);
+        wifiChip.setTextColor(wifiOnly ? accentColor : textSecondary);
+        wifiChip.setPadding(dp(10), 0, dp(10), 0);
+        wifiChip.setOnClickListener(v -> {
+            boolean next = !libraryStore.getWifiOnlyDownloads();
+            libraryStore.setWifiOnlyDownloads(next);
+            Toast.makeText(
+                this,
+                next ? "New downloads will wait for Wi-Fi" : "New downloads allowed on mobile data",
+                Toast.LENGTH_SHORT
+            ).show();
+            renderActiveTab();
+        });
+        dlHdr.addView(wifiChip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+        bodyContainer.addView(dlHdr);
+
+        libraryDownloadsWrap = new LinearLayout(this);
+        libraryDownloadsWrap.setOrientation(LinearLayout.VERTICAL);
+        bodyContainer.addView(libraryDownloadsWrap);
+        main.removeCallbacks(downloadsPollRunnable);
+        if (refreshLibraryDownloads()) {
+            main.postDelayed(downloadsPollRunnable, 1500L);
+        }
+
+        // Imported & Addon Collections (one cover -> multiple catalogs)
         List<LibraryStore.AddonCollectionGroup> allColGroups = getAllCollectionGroups();
         LinearLayout addonColHdr = new LinearLayout(this);
         addonColHdr.setOrientation(LinearLayout.HORIZONTAL);
         addonColHdr.setGravity(Gravity.CENTER_VERTICAL);
         addonColHdr.setPadding(0, dp(14), 0, dp(7));
-        addonColHdr.addView(label("Nuvio / Addon Collections", 14, true, textPrimary),
+        addonColHdr.addView(label("Addon Collections", 14, true, textPrimary),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button importColsBtn = flatButton("+ Import JSON", accentColor);
         importColsBtn.setTextSize(12f);
@@ -2103,7 +2168,7 @@ public final class StremioActivity extends Activity {
         bodyContainer.addView(addonColHdr);
 
         if (allColGroups.isEmpty()) {
-            bodyContainer.addView(label("Import a Nuvio/Xperience collections JSON (or link/file) to browse grouped catalog covers.", 12, false, textSecondary));
+            bodyContainer.addView(label("Import a collections JSON (link or file) to browse grouped catalog covers.", 12, false, textSecondary));
         } else {
             for (LibraryStore.AddonCollectionGroup grp : allColGroups) {
                 LinearLayout gRow = new LinearLayout(this);
@@ -2241,6 +2306,175 @@ public final class StremioActivity extends Activity {
             } catch (Throwable ignored) {}
         }
         renderPosterGrid(bodyContainer, metas, "movie", null);
+    }
+
+    /** Refreshes the Downloads list inside Library tab. Returns true if any download is still active. */
+    private boolean refreshLibraryDownloads() {
+        if (libraryDownloadsWrap == null) return false;
+        libraryDownloadsWrap.removeAllViews();
+
+        List<LibraryStore.DownloadRecord> records = libraryStore.getDownloads();
+        if (records.isEmpty()) {
+            LinearLayout emptyCard = settingsCard();
+            emptyCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+            emptyCard.addView(label("No downloads yet. Long-press any source on a Details page to save it offline.", 12, false, textSecondary));
+            libraryDownloadsWrap.addView(emptyCard);
+            return false;
+        }
+
+        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+        boolean hasActive = false;
+
+        for (LibraryStore.DownloadRecord rec : records) {
+            int status = -1;
+            long downloaded = 0L;
+            long total = -1L;
+            int reason = 0;
+            if (dm != null) {
+                Cursor c = null;
+                try {
+                    DownloadManager.Query q = new DownloadManager.Query().setFilterById(rec.downloadId);
+                    c = dm.query(q);
+                    if (c != null && c.moveToFirst()) {
+                        status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                        downloaded = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                        total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                        reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (c != null) try { c.close(); } catch (Throwable ignored) {}
+                }
+            }
+
+            boolean isActive = status == DownloadManager.STATUS_RUNNING
+                || status == DownloadManager.STATUS_PENDING
+                || status == DownloadManager.STATUS_PAUSED;
+            if (isActive) hasActive = true;
+
+            LinearLayout card = settingsCard();
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            cLp.setMargins(0, 0, 0, dp(8));
+            card.setLayoutParams(cLp);
+
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView titleTv = label(
+                rec.title != null && !rec.title.isEmpty() ? rec.title : rec.fileName,
+                13, true, textPrimary
+            );
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            topRow.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String statusLabel;
+            int statusColor = textSecondary;
+            int pct = (total > 0L) ? (int) Math.min(100L, (downloaded * 100L) / total) : -1;
+            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                statusLabel = "Completed";
+                statusColor = Color.rgb(74, 222, 128);
+            } else if (status == DownloadManager.STATUS_RUNNING) {
+                statusLabel = pct >= 0 ? ("Downloading " + pct + "%") : "Downloading…";
+                statusColor = accentColor;
+            } else if (status == DownloadManager.STATUS_PENDING) {
+                statusLabel = "Queued";
+            } else if (status == DownloadManager.STATUS_PAUSED) {
+                statusLabel = (reason == DownloadManager.PAUSED_QUEUED_FOR_WIFI)
+                    ? "Waiting for Wi-Fi"
+                    : "Paused";
+            } else if (status == DownloadManager.STATUS_FAILED) {
+                statusLabel = "Failed";
+                statusColor = Color.rgb(248, 113, 113);
+            } else {
+                statusLabel = "Removed";
+            }
+            TextView stTv = label(statusLabel, 11, true, statusColor);
+            stTv.setPadding(dp(8), 0, 0, 0);
+            topRow.addView(stTv);
+            card.addView(topRow);
+
+            String meta = (rec.quality != null && !rec.quality.isEmpty() ? rec.quality + " · " : "")
+                + (rec.addonName != null && !rec.addonName.isEmpty() ? rec.addonName : "HTTP");
+            if (downloaded > 0L || total > 0L) {
+                meta += " · " + formatDownloadBytes(downloaded)
+                    + (total > 0L ? (" / " + formatDownloadBytes(total)) : "");
+            }
+            TextView metaTv = label(meta, 11, false, textSecondary);
+            metaTv.setSingleLine(true);
+            metaTv.setEllipsize(TextUtils.TruncateAt.END);
+            metaTv.setPadding(0, dp(2), 0, dp(6));
+            card.addView(metaTv);
+
+            if (isActive) {
+                ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(100);
+                bar.setIndeterminate(pct < 0);
+                if (pct >= 0) bar.setProgress(pct);
+                bar.setProgressTintList(ColorStateList.valueOf(accentColor));
+                bar.setProgressBackgroundTintList(ColorStateList.valueOf(dividerColor));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+                bLp.setMargins(0, 0, 0, dp(8));
+                card.addView(bar, bLp);
+            }
+
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END);
+            if (status == DownloadManager.STATUS_SUCCESSFUL && dm != null) {
+                final long dlId = rec.downloadId;
+                Button playBtn = primaryRoundedButton("Play");
+                playBtn.setTextSize(11f);
+                playBtn.setPadding(dp(14), 0, dp(14), 0);
+                playBtn.setOnClickListener(v -> openCompletedDownload(dm, dlId));
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                pLp.setMargins(0, 0, dp(6), 0);
+                actions.addView(playBtn, pLp);
+            }
+            final long rmId = rec.downloadId;
+            final boolean rmCancel = isActive;
+            Button rmBtn = outlineButton(rmCancel ? "Cancel" : "Remove");
+            rmBtn.setTextSize(11f);
+            rmBtn.setPadding(dp(12), 0, dp(12), 0);
+            rmBtn.setOnClickListener(v -> {
+                if (dm != null) {
+                    try { dm.remove(rmId); } catch (Throwable ignored) {}
+                }
+                libraryStore.removeDownload(rmId);
+                refreshLibraryDownloads();
+            });
+            actions.addView(rmBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
+            card.addView(actions);
+            libraryDownloadsWrap.addView(card);
+        }
+        return hasActive;
+    }
+
+    private void openCompletedDownload(DownloadManager dm, long downloadId) {
+        try {
+            Uri uri = dm.getUriForDownloadedFile(downloadId);
+            if (uri == null) {
+                Toast.makeText(this, "Downloaded file not found.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, "video/*");
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(view);
+        } catch (Throwable t) {
+            Toast.makeText(this, "No video app found to open this file.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String formatDownloadBytes(long bytes) {
+        if (bytes <= 0L) return "0 MB";
+        double mb = bytes / (1024.0 * 1024.0);
+        if (mb >= 1024.0) return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0);
+        if (mb >= 10.0) return Math.round(mb) + " MB";
+        return String.format(java.util.Locale.US, "%.1f MB", mb);
     }
 
     private void renderCollectionDetailView(String colId) {
@@ -2532,7 +2766,7 @@ public final class StremioActivity extends Activity {
         ));
         bodyContainer.addView(storageCard);
 
-        TextView footer = label("Nuvio for YouTube · Target YT 21.35.448", 11, false, textSecondary);
+        TextView footer = label("TubeStream for YouTube · Target YT 21.35.448", 11, false, textSecondary);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(16), 0, dp(6));
         bodyContainer.addView(footer);
@@ -2667,7 +2901,7 @@ public final class StremioActivity extends Activity {
         int folderTotal = 0;
         for (LibraryStore.AddonCollectionGroup g : allGroups) folderTotal += g.folders.size();
         String colSummary = allGroups.isEmpty()
-            ? "Auto-discovered from compatible addons, or import an Xperience / Nuvio collections JSON file or URL."
+            ? "Auto-discovered from compatible addons, or import a collections JSON file or URL."
             : (allGroups.size() + (allGroups.size() == 1 ? " row" : " rows") + " · " + folderTotal + " covers active on Home");
         colCard.addView(label(colSummary, 12, false, textSecondary));
         if (!allGroups.isEmpty()) {
@@ -2914,6 +3148,9 @@ public final class StremioActivity extends Activity {
         behCard.addView(divider());
         behCard.addView(toggleRow("Auto-open external player on error", "Launch VLC / MX / mpv if ExoPlayer fails",
             libraryStore.getAutoExternalOnError(), v -> libraryStore.setAutoExternalOnError(v)));
+        behCard.addView(divider());
+        behCard.addView(toggleRow("Wi-Fi only downloads", "Wait for Wi-Fi before downloading direct streams",
+            libraryStore.getWifiOnlyDownloads(), v -> libraryStore.setWifiOnlyDownloads(v)));
         bodyContainer.addView(behCard);
     }
 
@@ -2929,12 +3166,51 @@ public final class StremioActivity extends Activity {
         input.setHintTextColor(textSecondary);
         input.setBackground(roundedBg(bgColor, 10, dividerColor, 1));
         input.setPadding(dp(12), dp(9), dp(12), dp(9));
+        if (!addonDraftUrl.isEmpty()) input.setText(addonDraftUrl);
+        input.setEnabled(!addonInstalling);
         addonCard.addView(input);
 
-        Button addBtn = primaryRoundedButton("Install addon");
+        LinearLayout installRow = new LinearLayout(this);
+        installRow.setOrientation(LinearLayout.HORIZONTAL);
+        installRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
         btnLp.setMargins(0, dp(8), 0, dp(8));
-        addonCard.addView(addBtn, btnLp);
+
+        Button addBtn = primaryRoundedButton(addonInstalling ? "Checking manifest..." : "Install addon");
+        addBtn.setEnabled(!addonInstalling);
+        addBtn.setAlpha(addonInstalling ? 0.7f : 1f);
+        installRow.addView(addBtn, new LinearLayout.LayoutParams(0, dp(40), 1f));
+
+        if (addonInstalling) {
+            ProgressBar spin = new ProgressBar(this);
+            spin.setIndeterminateTintList(ColorStateList.valueOf(accentColor));
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            sLp.setMargins(dp(10), 0, dp(4), 0);
+            installRow.addView(spin, sLp);
+        }
+        addonCard.addView(installRow, btnLp);
+
+        if (addonInstallError != null && !addonInstallError.isEmpty()) {
+            LinearLayout errBanner = new LinearLayout(this);
+            errBanner.setOrientation(LinearLayout.HORIZONTAL);
+            errBanner.setGravity(Gravity.CENTER_VERTICAL);
+            errBanner.setBackground(roundedBg(Color.argb(38, 248, 113, 113), 10, Color.argb(110, 248, 113, 113), 1));
+            errBanner.setPadding(dp(10), dp(8), dp(8), dp(8));
+            TextView errTv = label(addonInstallError, 11, false, Color.rgb(252, 165, 165));
+            errBanner.addView(errTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button dismissBtn = flatButton("×", Color.rgb(252, 165, 165));
+            dismissBtn.setTextSize(15f);
+            dismissBtn.setOnClickListener(v -> {
+                addonInstallError = "";
+                renderActiveTab();
+            });
+            errBanner.addView(dismissBtn, new LinearLayout.LayoutParams(dp(30), dp(28)));
+            LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            eLp.setMargins(0, 0, 0, dp(8));
+            addonCard.addView(errBanner, eLp);
+        }
 
         addonCard.addView(label(
             "Manifest links stay stored privately on your device inside encrypted app storage.",
@@ -2942,19 +3218,35 @@ public final class StremioActivity extends Activity {
         ));
 
         addBtn.setOnClickListener(v -> {
+            if (addonInstalling) return;
             String raw = input.getText().toString().trim();
-            if (raw.isEmpty()) return;
-            Toast.makeText(this, "Checking manifest...", Toast.LENGTH_SHORT).show();
+            if (raw.isEmpty()) {
+                addonInstallError = "Paste a manifest.json URL first.";
+                renderActiveTab();
+                return;
+            }
+            addonDraftUrl = raw;
+            addonInstallError = "";
+            addonInstalling = true;
+            hideKeyboard(input);
+            renderActiveTab();
             safeExec(() -> {
                 StremioClient.Result<JSONObject> res = client.fetchManifest(raw);
                 main.post(() -> {
+                    addonInstalling = false;
                     if (isFinishing() || isDestroyed()) return;
                     if (res.error != null || res.data == null) {
-                        Toast.makeText(this, res.error != null ? res.error : "Invalid manifest", Toast.LENGTH_LONG).show();
+                        addonInstallError = res.error != null ? res.error : "Invalid manifest URL or unreachable addon.";
+                        if ("settings".equals(activeTab) && "addons".equals(settingsPage)) {
+                            renderActiveTab();
+                        }
                         return;
                     }
+                    String installedName = res.data.optString("name", "Addon");
                     addonStore.addManifestUrl(raw);
-                    input.setText("");
+                    addonDraftUrl = "";
+                    addonInstallError = "";
+                    Toast.makeText(this, "Installed " + installedName, Toast.LENGTH_SHORT).show();
                     reloadAddonsAndRender();
                 });
             });
@@ -3137,7 +3429,7 @@ public final class StremioActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("application/json");
-            intent.putExtra(Intent.EXTRA_TITLE, "nuvio-backup.json");
+            intent.putExtra(Intent.EXTRA_TITLE, "tubestream-backup.json");
             try { startActivityForResult(intent, REQ_EXPORT_BACKUP); }
             catch (Throwable t) { Toast.makeText(this, "No file picker available.", Toast.LENGTH_SHORT).show(); }
         });
@@ -3765,7 +4057,7 @@ public final class StremioActivity extends Activity {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setPadding(dp(16), dp(12), dp(16), dp(4));
 
-        wrap.addView(label("Paste a Nuvio / Xperience Collections JSON URL or raw JSON text, or pick a .json file:", 12, false, textSecondary));
+        wrap.addView(label("Paste a Collections JSON URL or raw JSON text, or pick a .json file:", 12, false, textSecondary));
         wrap.addView(spacer(8));
 
         EditText input = new EditText(this);
@@ -3798,7 +4090,7 @@ public final class StremioActivity extends Activity {
                             if (res.error != null) {
                                 Toast.makeText(this, res.error, Toast.LENGTH_LONG).show();
                             } else if (parsed.isEmpty()) {
-                                Toast.makeText(this, "No valid Nuvio collections found at URL.", Toast.LENGTH_LONG).show();
+                                Toast.makeText(this, "No valid collections found at URL.", Toast.LENGTH_LONG).show();
                             } else {
                                 int n = 0;
                                 for (LibraryStore.AddonCollectionGroup g : parsed) n += g.folders.size();
@@ -3870,6 +4162,8 @@ public final class StremioActivity extends Activity {
         int streamRequestGen = 0;
         boolean streamsLoading = false;
         int skippedNonHttp = 0;
+        int skippedTorrents = 0;
+        int skippedExternal = 0;
         int streamAddonsTotal = 0;
         int streamAddonsDone = 0;
         String activeStreamFilter = "All";
@@ -4410,6 +4704,8 @@ public final class StremioActivity extends Activity {
         final int streamGen = st.streamRequestGen;
         st.streamsLoading = true;
         st.skippedNonHttp = 0;
+        st.skippedTorrents = 0;
+        st.skippedExternal = 0;
         st.streamAddonsTotal = 0;
         st.streamAddonsDone = 0;
         st.activeStreamFilter = "All";
@@ -4481,6 +4777,8 @@ public final class StremioActivity extends Activity {
             Set<String> seenUrls = new HashSet<>();
             List<String> errs = new ArrayList<>();
             int skippedTotal = 0;
+            int skippedTorrentsTotal = 0;
+            int skippedExternalTotal = 0;
             int doneCount = 0;
             boolean hitDeadline = false;
             long deadline = System.currentTimeMillis() + 15000L;
@@ -4506,6 +4804,8 @@ public final class StremioActivity extends Activity {
                         errs.add(addonName + ": " + res.error);
                     } else if (res != null && res.data != null) {
                         skippedTotal += res.data.skippedNonHttp;
+                        skippedTorrentsTotal += res.data.skippedTorrents;
+                        skippedExternalTotal += res.data.skippedExternal;
                         for (StremioClient.StreamCandidate sc : res.data.httpStreams) {
                             if (sc != null && sc.url != null && seenUrls.add(sc.url)) {
                                 collected.add(sc);
@@ -4521,6 +4821,8 @@ public final class StremioActivity extends Activity {
                 sortStreamCandidates(snapshot);
                 final int fDone = doneCount;
                 final int fSkipped = skippedTotal;
+                final int fSkippedTorrents = skippedTorrentsTotal;
+                final int fSkippedExternal = skippedExternalTotal;
                 final List<String> fErrs = new ArrayList<>(errs);
                 main.post(() -> {
                     if (gen != detailsGeneration || streamGen != st.streamRequestGen || activeDetails != st) return;
@@ -4529,6 +4831,8 @@ public final class StremioActivity extends Activity {
                     st.streamErrors.clear();
                     st.streamErrors.addAll(fErrs);
                     st.skippedNonHttp = fSkipped;
+                    st.skippedTorrents = fSkippedTorrents;
+                    st.skippedExternal = fSkippedExternal;
                     st.streamAddonsDone = fDone;
                     renderDetailsSources(st);
                 });
@@ -4606,8 +4910,9 @@ public final class StremioActivity extends Activity {
                     status = "Searching…";
                 }
             } else if (!st.streams.isEmpty()) {
+                String skippedNote = StremioClient.formatSkippedSummary(st.skippedTorrents, st.skippedExternal);
                 status = st.streams.size() + (st.streams.size() == 1 ? " source" : " sources")
-                    + (st.skippedNonHttp > 0 ? " · " + st.skippedNonHttp + " P2P skipped" : "");
+                    + (!skippedNote.isEmpty() ? " · " + skippedNote : "");
             } else if ("series".equals(st.type) && st.metaLoading) {
                 status = "Loading episodes…";
             } else {
@@ -4682,8 +4987,9 @@ public final class StremioActivity extends Activity {
                 emptyBox.addView(sub);
             } else {
                 emptyBox.addView(label("No direct HTTP streams returned", 13, true, textPrimary));
-                String msg = st.skippedNonHttp > 0
-                    ? ("Skipped " + st.skippedNonHttp + " torrent/P2P links (only direct HTTP/debrid streams are playable).")
+                String skippedNote = StremioClient.formatSkippedSummary(st.skippedTorrents, st.skippedExternal);
+                String msg = !skippedNote.isEmpty()
+                    ? ("Skipped non-direct entries (" + skippedNote + "). Only direct HTTP/debrid streams are playable.")
                     : "Try refreshing or enable another stream addon in Settings.";
                 if (!st.streamErrors.isEmpty()) {
                     msg += "\n" + TextUtils.join("\n", st.streamErrors);
@@ -4721,6 +5027,11 @@ public final class StremioActivity extends Activity {
             TextView noMatch = label("No streams match this filter.", 12, false, textSecondary);
             noMatch.setPadding(0, dp(8), 0, dp(10));
             st.sourcesListWrap.addView(noMatch);
+        } else {
+            TextView hint = label("Tap to play · Long-press to download or copy link", 11, false, textSecondary);
+            hint.setGravity(Gravity.CENTER);
+            hint.setPadding(0, dp(2), 0, dp(8));
+            st.sourcesListWrap.addView(hint);
         }
     }
 
@@ -4833,7 +5144,11 @@ public final class StremioActivity extends Activity {
 
     private void showStreamActionDialog(String title, String episodeLabel, StremioClient.StreamCandidate sc) {
         if (sc == null || sc.url == null || sc.url.trim().isEmpty()) return;
-        String[] options = {"Download to Downloads", "Copy stream link"};
+        boolean wifiOnly = libraryStore.getWifiOnlyDownloads();
+        String[] options = {
+            wifiOnly ? "Download (Wi-Fi only)" : "Download (Wi-Fi + mobile)",
+            "Copy stream link"
+        };
         String header = (sc.quality != null && !sc.quality.isEmpty() ? sc.quality + " · " : "") + sc.addonName;
         new AlertDialog.Builder(this)
             .setTitle(header)
@@ -4888,7 +5203,11 @@ public final class StremioActivity extends Activity {
             req.setTitle(fileName);
             req.setDescription(sc.addonName != null && !sc.addonName.isEmpty() ? sc.addonName : "TubeStream download");
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setAllowedOverMetered(true);
+            boolean wifiOnly = libraryStore.getWifiOnlyDownloads();
+            req.setAllowedOverMetered(!wifiOnly);
+            req.setAllowedNetworkTypes(wifiOnly
+                ? DownloadManager.Request.NETWORK_WIFI
+                : (DownloadManager.Request.NETWORK_WIFI | DownloadManager.Request.NETWORK_MOBILE));
             req.setAllowedOverRoaming(false);
 
             if (sc.proxyHeadersJson != null && !sc.proxyHeadersJson.isEmpty()) {
@@ -4915,12 +5234,22 @@ public final class StremioActivity extends Activity {
                 usedAppFolder = true;
                 req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName);
             }
-            dm.enqueue(req);
+            long downloadId = dm.enqueue(req);
+            LibraryStore.DownloadRecord rec = new LibraryStore.DownloadRecord();
+            rec.downloadId = downloadId;
+            rec.fileName = fileName;
+            rec.title = title != null && !title.trim().isEmpty()
+                ? (title.trim() + (episodeLabel != null && !episodeLabel.trim().isEmpty() ? " · " + episodeLabel.trim() : ""))
+                : fileName;
+            rec.quality = sc.quality != null ? sc.quality : "";
+            rec.addonName = sc.addonName != null ? sc.addonName : "";
+            rec.url = url;
+            rec.usedAppFolder = usedAppFolder;
+            rec.startedAtMs = System.currentTimeMillis();
+            libraryStore.addDownload(rec);
             Toast.makeText(
                 this,
-                usedAppFolder
-                    ? ("Downloading to app Downloads: " + fileName)
-                    : ("Downloading to Downloads: " + fileName),
+                (wifiOnly ? "Queued (Wi-Fi only) · Track in Library: " : "Downloading · Track in Library: ") + fileName,
                 Toast.LENGTH_LONG
             ).show();
         } catch (Throwable t) {
@@ -5296,7 +5625,9 @@ public final class StremioActivity extends Activity {
         int rem = items.size() % 3;
         if (row != null && rem != 0) {
             for (int j = rem; j < 3; j++) {
-                row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, 1, 1f);
+                slp.setMargins(j % 3 == 0 ? 0 : dp(4), 0, j % 3 == 2 ? 0 : dp(4), 0);
+                row.addView(new View(this), slp);
             }
         }
     }
@@ -5310,7 +5641,8 @@ public final class StremioActivity extends Activity {
 
         boolean compact = libraryStore.getCompactPosters();
         int cardW = fillWidth ? ViewGroup.LayoutParams.MATCH_PARENT : dp(compact ? 94 : 110);
-        int posterH = dp(fillWidth ? (compact ? 142 : 162) : (compact ? 140 : 164));
+        final int gridColW = Math.max(dp(96), (getResources().getDisplayMetrics().widthPixels - dp(40)) / 3);
+        final int posterH = fillWidth ? Math.round(gridColW * 1.5f) : dp(compact ? 140 : 164);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -5320,13 +5652,26 @@ public final class StremioActivity extends Activity {
             card.setLayoutParams(lp);
         }
 
-        // Flat container + pre-rounded Bitmap corners (no per-frame clipToOutline overhead!)
-        FrameLayout frame = new FrameLayout(this);
+        // Flat container + pre-rounded Bitmap corners (exact 2:3 aspect ratio on fluid 3-col grids)
+        FrameLayout frame = fillWidth ? new FrameLayout(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int w = MeasureSpec.getSize(widthMeasureSpec);
+                int h = w > 0 ? Math.round(w * 1.5f) : posterH;
+                super.onMeasure(
+                    MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+                );
+            }
+        } : new FrameLayout(this);
         frame.setBackground(roundedBg(surfaceColor, 10, 0, 0));
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        frame.addView(img, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, posterH));
-        PosterLoader.load(img, poster, fillWidth ? dp(125) : dp(compact ? 96 : 112), dp(10));
+        frame.addView(img, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            fillWidth ? ViewGroup.LayoutParams.MATCH_PARENT : posterH
+        ));
+        PosterLoader.load(img, poster, fillWidth ? gridColW : dp(compact ? 96 : 112), dp(10));
 
         if (progressPct > 0) {
             View track = new View(this);
@@ -5340,7 +5685,10 @@ public final class StremioActivity extends Activity {
             fillWrap.addView(new View(this), new LinearLayout.LayoutParams(0, dp(4), Math.max(0, 100 - progressPct)));
             frame.addView(fillWrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4), Gravity.BOTTOM));
         }
-        card.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, posterH));
+        card.addView(frame, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            fillWidth ? ViewGroup.LayoutParams.WRAP_CONTENT : posterH
+        ));
 
         TextView t = label(name, 11, true, textPrimary);
         t.setSingleLine(true);

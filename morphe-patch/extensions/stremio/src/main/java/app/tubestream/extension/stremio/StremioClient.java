@@ -152,6 +152,19 @@ public final class StremioClient {
     public static final class StreamBatch {
         public final List<StreamCandidate> httpStreams = new ArrayList<>();
         public int skippedNonHttp = 0;
+        public int skippedTorrents = 0;
+        public int skippedExternal = 0;
+    }
+
+    public static String formatSkippedSummary(int skippedTorrents, int skippedExternal) {
+        if (skippedTorrents <= 0 && skippedExternal <= 0) return "";
+        if (skippedTorrents > 0 && skippedExternal > 0) {
+            return skippedTorrents + " P2P · " + skippedExternal + " external skipped";
+        }
+        if (skippedTorrents > 0) {
+            return skippedTorrents + " P2P skipped";
+        }
+        return skippedExternal + " external skipped";
     }
 
     public static final class SubtitleCandidate {
@@ -396,12 +409,22 @@ public final class StremioClient {
             for (int i = 0; i < streams.length(); i++) {
                 JSONObject obj = streams.optJSONObject(i);
                 if (obj == null) continue;
-                if (obj.has("infoHash") || !obj.has("url")) {
+                if (obj.has("infoHash")) {
+                    String hash = obj.optString("infoHash", "").trim();
+                    if (!hash.isEmpty() || !obj.has("url")) {
+                        batch.skippedTorrents++;
+                        batch.skippedNonHttp++;
+                        continue;
+                    }
+                }
+                if (!obj.has("url")) {
+                    batch.skippedExternal++;
                     batch.skippedNonHttp++;
                     continue;
                 }
                 String url = obj.optString("url", "").trim();
                 if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                    batch.skippedExternal++;
                     batch.skippedNonHttp++;
                     continue;
                 }

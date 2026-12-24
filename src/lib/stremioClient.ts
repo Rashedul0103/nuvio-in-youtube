@@ -328,6 +328,8 @@ function parseSizeLabel(text: string, videoSize?: number): string {
 export interface StreamFetchResult {
   streams: ResolvedHttpStream[];
   skippedNonHttpCount: number;
+  skippedTorrentsCount: number;
+  skippedExternalCount: number;
   addonErrors: { addonName: string; message: string }[];
 }
 
@@ -342,6 +344,8 @@ export async function fetchStreamsFromAddons(
   const streams: ResolvedHttpStream[] = [];
   const addonErrors: { addonName: string; message: string }[] = [];
   let skippedNonHttpCount = 0;
+  let skippedTorrentsCount = 0;
+  let skippedExternalCount = 0;
 
   await Promise.all(
     candidates.map(async (addon) => {
@@ -353,11 +357,14 @@ export async function fetchStreamsFromAddons(
         const list = Array.isArray(data?.streams) ? data.streams : [];
         for (const item of list) {
           // Strict HTTP/HTTPS direct link only (includes debrid direct HTTP links).
-          // Torrents (infoHash) and magnet/non-HTTP entries are intentionally excluded.
+          // Torrents (infoHash) and magnet/external/non-HTTP entries are intentionally excluded.
           const url = typeof item.url === 'string' ? item.url.trim() : '';
-          const isDirectHttp = /^https?:\/\//i.test(url) && !item.infoHash;
+          const hasInfoHash = Boolean(item.infoHash && String(item.infoHash).trim());
+          const isDirectHttp = /^https?:\/\//i.test(url) && !hasInfoHash;
           if (!isDirectHttp) {
             skippedNonHttpCount += 1;
+            if (hasInfoHash) skippedTorrentsCount += 1;
+            else skippedExternalCount += 1;
             continue;
           }
           const combinedText = `${item.name ?? ''} ${item.title ?? ''} ${item.description ?? ''} ${
@@ -395,7 +402,7 @@ export async function fetchStreamsFromAddons(
   const rank: Record<string, number> = { '4K': 4, '1080p': 3, '720p': 2, '480p': 1, Auto: 0 };
   streams.sort((a, b) => (rank[b.quality] ?? 0) - (rank[a.quality] ?? 0));
 
-  return { streams, skippedNonHttpCount, addonErrors };
+  return { streams, skippedNonHttpCount, skippedTorrentsCount, skippedExternalCount, addonErrors };
 }
 
 export async function fetchSubtitlesFromAddons(

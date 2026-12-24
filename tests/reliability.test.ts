@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { ANDROID_SOURCE_FILES, ANDROID_SOURCES_SNAPSHOT } from '../src/lib/androidSourcesSnapshot';
 import { generateMorpheRepoFiles } from '../src/lib/morpheRepoGenerator';
 import { addonSupportsResource, normalizeManifestUrl } from '../src/lib/stremioClient';
 import { DEFAULT_PATCH_CONFIG } from '../src/lib/storage';
@@ -77,7 +81,24 @@ test('generated Android templates keep redirect guards and truthful subtitle con
   assert.match(poster.content, /setInstanceFollowRedirects\(false\)/);
   assert.match(poster.content, /isSafeRedirectTarget/);
   assert.match(player.content, /private String formatMs\(long ms\)/);
-  assert.doesNotMatch(player.content, /subtitleDelayMs|Sync delay|openSubtitleDelayDialog/);
+  assert.match(player.content, /subtitleDelayMs/);
+  assert.match(player.content, /Sync delay/);
+  assert.match(player.content, /openSubtitleDelayMenu/);
+  assert.match(player.content, /shiftSubtitleTimestamps/);
+});
+
+test('Android sources snapshot matches morphe-patch Java files byte-for-byte', () => {
+  const sourceDir = join(
+    process.cwd(),
+    'morphe-patch/extensions/stremio/src/main/java/app/tubestream/extension/stremio'
+  );
+  const diskFiles = readdirSync(sourceDir).filter((f) => f.endsWith('.java')).sort();
+  assert.deepEqual([...ANDROID_SOURCE_FILES], diskFiles);
+  for (const name of diskFiles) {
+    const diskContent = readFileSync(join(sourceDir, name), 'utf8').replace(/\r\n/g, '\n');
+    const snapContent = ANDROID_SOURCES_SNAPSHOT[name as keyof typeof ANDROID_SOURCES_SNAPSHOT];
+    assert.equal(snapContent, diskContent, `${name} snapshot drifted from morphe-patch source`);
+  }
 });
 
 

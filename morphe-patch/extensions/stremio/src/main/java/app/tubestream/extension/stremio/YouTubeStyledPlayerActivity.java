@@ -66,6 +66,14 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -75,6 +83,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Default Player: Media3 ExoPlayer (~4.9 MB bundled AARs) with 100% programmatic
@@ -168,6 +178,14 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private final List<StremioClient.SubtitleCandidate> subCache = new ArrayList<>();
     private String subCacheVideoId;
     private Button startOverBtn;
+    private long subtitleDelayMs = 0L;
+    private final ArrayDeque<Runnable> pendingCueRunnables = new ArrayDeque<>();
+    private String currentSubRawCacheUrl = null;
+    private String currentSubRawCacheText = null;
+    private boolean currentSubUsesShiftedFile = false;
+    private int subtitleShiftGen = 0;
+    private static final Pattern SUB_TS_PATTERN =
+        Pattern.compile("(\\d{2}):(\\d{2}):(\\d{2})([,.])(\\d{3})");
 
     private float speed = 1.0f;
     private boolean speedBoost = false;
@@ -572,6 +590,15 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             }
 
             @Override
+            public void onPositionDiscontinuity(
+                Player.PositionInfo oldPosition,
+                Player.PositionInfo newPosition,
+                int reason
+            ) {
+                clearPendingCues();
+            }
+
+            @Override
             public void onCues(CueGroup cueGroup) {
                 if (cueGroup == null || subtitleText == null) return;
                 StringBuilder sb = new StringBuilder();
@@ -581,12 +608,19 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                         sb.append(cue.text);
                     }
                 }
-                if (sb.length() > 0) {
-                    subtitleText.setText(sb.toString());
-                    subtitleText.setVisibility(View.VISIBLE);
+                final String cueText = sb.toString();
+                if (subtitleDelayMs > 0L && !currentSubUsesShiftedFile) {
+                    long delay = Math.max(0L, Math.round(subtitleDelayMs / Math.max(0.25f, speed)));
+                    final Runnable[] ref = new Runnable[1];
+                    ref[0] = () -> {
+                        pendingCueRunnables.remove(ref[0]);
+                        if (isFinishing() || isDestroyed() || !captionsActive) return;
+                        applyCueText(cueText);
+                    };
+                    pendingCueRunnables.addLast(ref[0]);
+                    main.postDelayed(ref[0], delay);
                 } else {
-                    subtitleText.setText("");
-                    subtitleText.setVisibility(View.GONE);
+                    applyCueText(cueText);
                 }
             }
 
@@ -1882,22 +1916,30 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     }
 
     private void loadMediaItem(String url, String subUrl, long startMs) {
+        loadMediaItemInternal(url, subUrl, null, startMs);
+    }
+
+    private void loadMediaItemInternal(String url, String subUrl, File shiftedSubFile, long startMs) {
         if (player == null) return;
         hideErrorOverlay();
+        clearPendingCues();
         MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(url));
         pendingAddonSub = false;
         currentSubUrl = null;
+        currentSubUsesShiftedFile = false;
         if (subUrl != null && (subUrl.startsWith("https://") || subUrl.startsWith("http://"))) {
             String lower = subUrl.toLowerCase(Locale.US);
             String mime = lower.contains(".vtt") ? MimeTypes.TEXT_VTT
                 : (lower.contains(".ass") || lower.contains(".ssa")) ? MimeTypes.TEXT_SSA
                 : MimeTypes.APPLICATION_SUBRIP;
+            Uri subUri = shiftedSubFile != null ? Uri.fromFile(shiftedSubFile) : Uri.parse(subUrl);
             builder.setSubtitleConfigurations(Collections.singletonList(
-                new MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                new MediaItem.SubtitleConfiguration.Builder(subUri)
                     .setId(ADDON_SUB_ID).setLanguage(currentSubLang)
                     .setMimeType(mime).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
             ));
             currentSubUrl = subUrl;
+            currentSubUsesShiftedFile = (shiftedSubFile != null);
             pendingAddonSub = true;
         }
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
@@ -2116,6 +2158,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 subCache.clear();
                 subCacheVideoId = null;
                 currentSubUrl = null;
+                currentSubRawCacheUrl = null;
+                currentSubRawCacheText = null;
+                currentSubUsesShiftedFile = false;
+                subtitleDelayMs = 0L;
+                clearPendingCues();
                 pendingAddonSub = false;
                 if (subtitleText != null) {
                     subtitleText.setText("");
@@ -2248,9 +2295,12 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         boolean off = player.getTrackSelectionParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT);
         List<Choice> menu = new ArrayList<>();
         menu.add(new Choice("Appearance", "Size & background box", "›", false, false, this::openSubtitleStyleMenu));
+        menu.add(new Choice("Sync delay", formatDelayLabel(subtitleDelayMs), "›", false, false, this::openSubtitleDelayMenu));
         menu.add(new Choice("Off", null, null, off, true, () -> {
             currentSubUrl = null;
+            currentSubUsesShiftedFile = false;
             pendingAddonSub = false;
+            clearPendingCues();
             libraryStore.setSubLang("off");
             applyTrackPreferences();
             subtitleText.setVisibility(View.GONE);
@@ -2269,7 +2319,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 final int index = i;
                 menu.add(new Choice(label, sub, null, !off && g.isTrackSelected(i), true, () -> {
                     currentSubUrl = null;
+                    currentSubUsesShiftedFile = false;
                     pendingAddonSub = false;
+                    clearPendingCues();
                     libraryStore.setSubLang(f.language != null ? f.language : "");
                     applyTrackPreferences();
                     selectTrack(g, index);
@@ -2281,6 +2333,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             if (subCacheVideoId == null || !subCacheVideoId.equals(videoId)) break;
             String label = languageName(sc.lang, sc.lang);
             menu.add(new Choice(label, sc.addonName, null, !off && sc.url.equals(currentSubUrl), true, () -> {
+                if (!sc.url.equals(currentSubUrl)) {
+                    subtitleDelayMs = 0L;
+                }
                 currentSubLang = sc.lang.toLowerCase(Locale.US);
                 libraryStore.setSubLang(currentSubLang);
                 applyTrackPreferences();
@@ -2289,6 +2344,168 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             }));
         }
         openDrawer("Subtitles", menu);
+    }
+
+    private void applyCueText(String text) {
+        if (subtitleText == null) return;
+        if (text != null && !text.isEmpty()) {
+            subtitleText.setText(text);
+            subtitleText.setVisibility(View.VISIBLE);
+        } else {
+            subtitleText.setText("");
+            subtitleText.setVisibility(View.GONE);
+        }
+    }
+
+    private void clearPendingCues() {
+        while (!pendingCueRunnables.isEmpty()) {
+            Runnable r = pendingCueRunnables.pollFirst();
+            if (r != null) main.removeCallbacks(r);
+        }
+    }
+
+    private static String formatDelayLabel(long delayMs) {
+        if (delayMs == 0L) return "0.0s";
+        double sec = delayMs / 1000.0;
+        return String.format(Locale.US, "%+.1fs", sec);
+    }
+
+    private void openSubtitleDelayMenu() {
+        boolean hasExternalSrtVtt = isExternalShiftableSubtitle(currentSubUrl);
+        List<Choice> menu = new ArrayList<>();
+        String modeHint = hasExternalSrtVtt
+            ? "Shifts external .srt/.vtt timestamps"
+            : "Positive delay works on embedded tracks; negative needs external .srt/.vtt";
+        menu.add(new Choice("Current offset: " + formatDelayLabel(subtitleDelayMs), modeHint, null, false, false, () -> {}));
+        menu.add(new Choice("-0.5s (earlier)", "Show captions sooner", null, false, false, () -> adjustSubtitleDelay(-500L)));
+        menu.add(new Choice("+0.5s (later)", "Delay captions", null, false, false, () -> adjustSubtitleDelay(500L)));
+        menu.add(new Choice("Reset (0.0s)", "Default subtitle timing", null, subtitleDelayMs == 0L, false, () -> {
+            if (subtitleDelayMs != 0L) adjustSubtitleDelay(-subtitleDelayMs);
+        }));
+        openDrawer("Sync delay", menu, this::showSubtitleMenu);
+    }
+
+    private boolean isExternalShiftableSubtitle(String url) {
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return false;
+        String lower = url.toLowerCase(Locale.US);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        return lower.endsWith(".srt") || lower.endsWith(".vtt");
+    }
+
+    private void adjustSubtitleDelay(long deltaMs) {
+        boolean shiftable = isExternalShiftableSubtitle(currentSubUrl);
+        long minAllowed = shiftable ? -5000L : 0L;
+        long next = Math.max(minAllowed, Math.min(5000L, subtitleDelayMs + deltaMs));
+        if (!shiftable && subtitleDelayMs + deltaMs < 0L) {
+            showHud("Negative offset needs external .srt/.vtt");
+            return;
+        }
+        subtitleDelayMs = next;
+        clearPendingCues();
+        showHud("Subtitle sync · " + formatDelayLabel(subtitleDelayMs));
+
+        if (shiftable && player != null) {
+            final String targetUrl = currentSubUrl;
+            final long offset = subtitleDelayMs;
+            final int gen = ++subtitleShiftGen;
+            if (offset == 0L) {
+                long pos = Math.max(0L, player.getCurrentPosition());
+                loadMediaItemInternal(streamUrl, targetUrl, null, pos);
+                openSubtitleDelayMenu();
+                return;
+            }
+            safeExec(() -> {
+                File shifted = buildShiftedSubtitleFile(targetUrl, offset);
+                main.post(() -> {
+                    if (gen != subtitleShiftGen || isFinishing() || isDestroyed() || player == null) return;
+                    if (!targetUrl.equals(currentSubUrl)) return;
+                    if (shifted != null && shifted.exists()) {
+                        long pos = Math.max(0L, player.getCurrentPosition());
+                        loadMediaItemInternal(streamUrl, targetUrl, shifted, pos);
+                    } else {
+                        Toast.makeText(this, "Could not shift external subtitle file.", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        }
+        openSubtitleDelayMenu();
+    }
+
+    private File buildShiftedSubtitleFile(String subUrl, long offsetMs) {
+        try {
+            String raw = null;
+            if (subUrl.equals(currentSubRawCacheUrl) && currentSubRawCacheText != null) {
+                raw = currentSubRawCacheText;
+            } else {
+                HttpURLConnection conn = (HttpURLConnection) new URL(subUrl).openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setInstanceFollowRedirects(true);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream is = conn.getInputStream();
+                         ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        int total = 0;
+                        while ((n = is.read(buf)) >= 0 && total < 2 * 1024 * 1024) {
+                            bos.write(buf, 0, n);
+                            total += n;
+                        }
+                        raw = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                }
+                conn.disconnect();
+                if (raw != null && !raw.isEmpty()) {
+                    currentSubRawCacheUrl = subUrl;
+                    currentSubRawCacheText = raw;
+                }
+            }
+            if (raw == null || raw.isEmpty()) return null;
+
+            String shifted = shiftSubtitleTimestamps(raw, offsetMs);
+            String ext = subUrl.toLowerCase(Locale.US).contains(".vtt") ? ".vtt" : ".srt";
+            File out = new File(getCacheDir(), "tubestream_sub_shifted" + ext);
+            try (FileOutputStream fos = new FileOutputStream(out, false)) {
+                fos.write(shifted.getBytes(StandardCharsets.UTF_8));
+            }
+            return out;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String shiftSubtitleTimestamps(String content, long offsetMs) {
+        StringBuilder out = new StringBuilder(content.length());
+        String[] lines = content.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.contains("-->")) {
+                Matcher m = SUB_TS_PATTERN.matcher(line);
+                StringBuffer sb = new StringBuffer();
+                while (m.find()) {
+                    long h = Long.parseLong(m.group(1));
+                    long min = Long.parseLong(m.group(2));
+                    long sec = Long.parseLong(m.group(3));
+                    String sep = m.group(4);
+                    long ms = Long.parseLong(m.group(5));
+                    long total = Math.max(0L, h * 3600000L + min * 60000L + sec * 1000L + ms + offsetMs);
+                    long nh = total / 3600000L;
+                    long nmin = (total % 3600000L) / 60000L;
+                    long nsec = (total % 60000L) / 1000L;
+                    long nms = total % 1000L;
+                    String repl = String.format(Locale.US, "%02d:%02d:%02d%s%03d", nh, nmin, nsec, sep, nms);
+                    m.appendReplacement(sb, Matcher.quoteReplacement(repl));
+                }
+                m.appendTail(sb);
+                out.append(sb);
+            } else {
+                out.append(line);
+            }
+            if (i < lines.length - 1) out.append('\n');
+        }
+        return out.toString();
     }
 
     private static boolean isImageSubtitle(Format f) {
@@ -2459,6 +2676,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         main.removeCallbacks(uiTick);
         main.removeCallbacks(progressSaver);
         main.removeCallbacks(nextCountdownTick);
+        clearPendingCues();
         if (player != null) player.pause();
     }
 
@@ -2472,6 +2690,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         main.removeCallbacks(hideHudRunnable);
         main.removeCallbacks(hideUnlockRunnable);
         main.removeCallbacks(hideStartOverRunnable);
+        clearPendingCues();
+        try {
+            new File(getCacheDir(), "tubestream_sub_shifted.srt").delete();
+            new File(getCacheDir(), "tubestream_sub_shifted.vtt").delete();
+        } catch (Throwable ignored) {}
         saveCurrentPosition();
         executor.shutdownNow();
         if (player != null) { player.release(); player = null; }

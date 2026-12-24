@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "sync:android": "node scripts/sync-android-sources.mjs",
+    "prebuild": "node scripts/sync-android-sources.mjs",
     "build": "vite build",
     "start": "tsx server.ts",
     "preview": "vite preview",

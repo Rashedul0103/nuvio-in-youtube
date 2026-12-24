@@ -184,6 +184,7 @@ export interface NuvioLayoutPrefs {
   librarySort: LibrarySortOrder;
   doubleTapSeekSec: 5 | 10 | 15 | 30;
   autoExternalOnError: boolean;
+  wifiOnlyDownloads?: boolean;
 }
 
 export interface PatchConfig {

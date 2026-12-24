@@ -78,7 +78,7 @@ export function NuvioPlayerPreviewModal({
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label="Nuvio ExoPlayer landscape preview"
+      aria-label="TubeStream ExoPlayer landscape preview"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -87,7 +87,7 @@ export function NuvioPlayerPreviewModal({
         <div className="flex items-center justify-between gap-3 px-1">
           <div className="min-w-0">
             <h2 className="font-display text-sm sm:text-base font-semibold text-white truncate">
-              Nuvio ExoPlayer Preview · Landscape
+              TubeStream ExoPlayer Preview · Landscape
             </h2>
             <p className="text-[11px] sm:text-xs text-neutral-400 truncate">
               Interactive preview of the Android Media3 player — tap Sources, Audio, Subtitles, Episodes, or Settings (Speed, Aspect, External).
