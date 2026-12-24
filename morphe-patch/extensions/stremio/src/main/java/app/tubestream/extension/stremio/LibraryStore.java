@@ -384,6 +384,18 @@ public final class LibraryStore {
     public synchronized boolean getAutoExternalOnError() { return prefs.getBoolean("pref_auto_external_error", false); }
     public synchronized void setAutoExternalOnError(boolean v) { prefs.edit().putBoolean("pref_auto_external_error", v).apply(); }
 
+    public synchronized int getSubSizeIdx() { return Math.max(0, Math.min(3, prefs.getInt("pref_sub_size", 1))); }
+    public synchronized void setSubSizeIdx(int i) { prefs.edit().putInt("pref_sub_size", i).apply(); }
+    public synchronized boolean getSubBackground() { return prefs.getBoolean("pref_sub_bg", true); }
+    public synchronized void setSubBackground(boolean v) { prefs.edit().putBoolean("pref_sub_bg", v).apply(); }
+    /** "" = stream default, "off" = hidden, otherwise a language code. */
+    public synchronized String getSubLang() { return prefs.getString("pref_sub_lang", ""); }
+    public synchronized void setSubLang(String v) { prefs.edit().putString("pref_sub_lang", v != null ? v : "").apply(); }
+    public synchronized String getAudioLang() { return prefs.getString("pref_audio_lang", ""); }
+    public synchronized void setAudioLang(String v) { prefs.edit().putString("pref_audio_lang", v != null ? v : "").apply(); }
+    public synchronized int getAspectMode() { return Math.max(0, Math.min(2, prefs.getInt("pref_aspect", 0))); }
+    public synchronized void setAspectMode(int m) { prefs.edit().putInt("pref_aspect", m).apply(); }
+
     public synchronized void resetSettings() {
         prefs.edit()
             .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
@@ -391,6 +403,8 @@ public final class LibraryStore {
             .remove("pref_stream_sort").remove("pref_library_sort")
             .remove("pref_double_tap_seek").remove("pref_autoplay_next")
             .remove("pref_remember_progress").remove("pref_auto_external_error")
+            .remove("pref_sub_size").remove("pref_sub_bg").remove("pref_sub_lang")
+            .remove("pref_audio_lang").remove("pref_aspect")
             .apply();
     }
 

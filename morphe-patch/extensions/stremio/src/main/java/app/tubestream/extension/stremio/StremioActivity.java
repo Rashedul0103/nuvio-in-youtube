@@ -95,6 +95,8 @@ public final class StremioActivity extends Activity {
     private int reloadGeneration = 0;
     private int searchGeneration = 0;
     private int discoverGeneration = 0;
+    private String[] episodeIds;
+    private String[] episodeLabels;
 
     private LinearLayout bodyContainer;
     private TextView headerTitle;
@@ -1891,6 +1893,15 @@ public final class StremioActivity extends Activity {
         Collections.sort(seasons);
         final int[] selectedSeason = {seasons.isEmpty() ? 1 : seasons.get(0)};
 
+        episodeIds = new String[sorted.size()];
+        episodeLabels = new String[sorted.size()];
+        for (int i = 0; i < sorted.size(); i++) {
+            JSONObject ep = sorted.get(i);
+            int eNum = ep.optInt("episode", i + 1);
+            episodeIds[i] = ep.optString("id", "");
+            episodeLabels[i] = "S" + ep.optInt("season", 1) + "E" + eNum + " · " + ep.optString("title", "Episode " + eNum);
+        }
+
         HorizontalScrollView seasonBar = new HorizontalScrollView(this);
         seasonBar.setHorizontalScrollBarEnabled(false);
         LinearLayout seasonRow = new LinearLayout(this);
@@ -2172,6 +2183,12 @@ public final class StremioActivity extends Activity {
                             intent.putExtra("poster", poster);
                             if (episodeLabel != null) intent.putExtra("episode_label", episodeLabel);
                             if (nextVideoId != null) intent.putExtra("next_video_id", nextVideoId);
+                            if ("series".equals(type) && episodeIds != null) {
+                                intent.putExtra("episode_ids", episodeIds);
+                                intent.putExtra("episode_labels", episodeLabels);
+                            }
+                            intent.putExtra("stream_addon", sc.addonName);
+                            intent.putExtra("stream_quality", sc.quality);
                             startActivity(intent);
                         });
                         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
