@@ -11,9 +11,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Copy,
   Download,
-  Eye,
-  EyeOff,
   Film,
   Folder,
   FolderPlus,
@@ -46,7 +45,6 @@ import {
   formatTimeSec,
   getCatalogGenreOptions,
   PUBLIC_SUGGESTED_ADDONS,
-  redactManifestUrl,
   testAddonConnection,
 } from '../lib/stremioClient';
 import {
@@ -232,6 +230,10 @@ export function MobilePreview({
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [catalogRefreshNonce, setCatalogRefreshNonce] = useState(0);
   const [isStaleCache, setIsStaleCache] = useState(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const ptrStartYRef = useRef<number | null>(null);
+  const [ptrPullPx, setPtrPullPx] = useState(0);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
 
   // Filtering, enhanced Discover & catalogs
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -257,8 +259,7 @@ export function MobilePreview({
   const [manifestInput, setManifestInput] = useState('');
   const [installingAddon, setInstallingAddon] = useState(false);
   const [addonInstallError, setAddonInstallError] = useState<string | null>(null);
-  const [revealedUrls, setRevealedUrls] = useState<Record<string, boolean>>({});
-  const [showPublicAddons, setShowPublicAddons] = useState(false);
+  const [copiedAddonUrl, setCopiedAddonUrl] = useState<string | null>(null);
   const [addonTestStatus, setAddonTestStatus] = useState<Record<string, { state: 'testing' | 'ok' | 'err'; message: string }>>({});
   const [confirmAction, setConfirmAction] = useState<null | 'clear-cw' | 'clear-watched' | 'reset-settings'>(null);
 
@@ -280,6 +281,10 @@ export function MobilePreview({
   const [skippedTorrents, setSkippedTorrents] = useState(0);
   const [streamErrors, setStreamErrors] = useState<{ addonName: string; message: string }[]>([]);
   const [streamsLoading, setStreamsLoading] = useState(false);
+  const [streamActionTarget, setStreamActionTarget] = useState<ResolvedHttpStream | null>(null);
+  const [streamActionNotice, setStreamActionNotice] = useState<string | null>(null);
+  const streamLongPressRef = useRef<number | null>(null);
+  const streamLongPressedRef = useRef(false);
 
   // Player overlay
   const [activePlayback, setActivePlayback] = useState<{
@@ -451,6 +456,60 @@ export function MobilePreview({
   );
   const posterCardWidth = layoutPrefs.posterSize === 'compact' ? 'w-[86px]' : 'w-[98px]';
   const anyCatalogLoading = catalogRows.some((r) => r.loading);
+  const ptrEnabled =
+    hostView === 'stremio' && (Boolean(selectedPreview) || (stremioTab === 'home' && addons.length > 0));
+
+  useEffect(() => {
+    if (ptrRefreshing && !anyCatalogLoading && !selectedPreview) {
+      const id = window.setTimeout(() => setPtrRefreshing(false), 260);
+      return () => window.clearTimeout(id);
+    }
+  }, [ptrRefreshing, anyCatalogLoading, selectedPreview]);
+
+  const triggerPullRefresh = () => {
+    if (!ptrEnabled || ptrRefreshing) return;
+    setPtrRefreshing(true);
+    setPtrPullPx(0);
+    if (selectedPreview) {
+      openDetails(selectedPreview, false).finally(() => {
+        window.setTimeout(() => setPtrRefreshing(false), 300);
+      });
+    } else {
+      setCatalogRefreshNonce((n) => n + 1);
+      window.setTimeout(() => setPtrRefreshing(false), 1800);
+    }
+  };
+
+  const handlePtrTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!ptrEnabled || ptrRefreshing) return;
+    const scroller = bodyScrollRef.current;
+    if (scroller && scroller.scrollTop <= 0) {
+      ptrStartYRef.current = e.touches[0].clientY;
+    } else {
+      ptrStartYRef.current = null;
+    }
+  };
+
+  const handlePtrTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!ptrEnabled || ptrRefreshing || ptrStartYRef.current === null) return;
+    const dy = e.touches[0].clientY - ptrStartYRef.current;
+    const scroller = bodyScrollRef.current;
+    if (dy <= 0 || (scroller && scroller.scrollTop > 0)) {
+      setPtrPullPx(0);
+      return;
+    }
+    setPtrPullPx(Math.min(82, dy * 0.45));
+  };
+
+  const handlePtrTouchEnd = () => {
+    if (ptrStartYRef.current === null) return;
+    ptrStartYRef.current = null;
+    if (ptrPullPx >= 52) {
+      triggerPullRefresh();
+    } else {
+      setPtrPullPx(0);
+    }
+  };
 
   // Build featured hero slides from loaded addon catalog items (or showcase layout preview when no addons installed)
   const heroItems = useMemo(() => {
@@ -1132,25 +1191,41 @@ export function MobilePreview({
                   : 'Settings'}
               </span>
             </div>
-            {stremioTab === 'home' && !selectedPreview && addons.length > 0 && (
-              <button
-                onClick={() => setCatalogRefreshNonce((n) => n + 1)}
-                aria-label="Refresh home catalogs"
-                title="Refresh catalogs"
-                className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                  isNuvioFullHero
-                    ? 'hover:bg-white/15 text-white'
-                    : 'hover:bg-neutral-100 dark:hover:bg-white/10 text-[var(--yt-text)]'
-                }`}
-              >
-                <RefreshCw className={`h-4 w-4 ${anyCatalogLoading ? 'animate-spin' : ''}`} />
-              </button>
-            )}
+          </div>
+        )}
+
+        {/* Pull-to-refresh floating indicator */}
+        {ptrEnabled && (ptrPullPx > 4 || ptrRefreshing) && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-40 h-9 w-9 rounded-full bg-[var(--yt-surface)] border border-[var(--yt-border)] shadow-lg flex items-center justify-center transition-transform duration-150"
+            style={{
+              transform: `translate(-50%, ${ptrRefreshing ? 8 : Math.min(44, ptrPullPx - 30)}px)`,
+              opacity: ptrRefreshing ? 1 : Math.min(1, ptrPullPx / 32),
+            }}
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${
+                ptrRefreshing
+                  ? 'animate-spin text-[var(--yt-accent)]'
+                  : ptrPullPx >= 52
+                  ? 'text-[var(--yt-accent)]'
+                  : 'text-[var(--yt-muted)]'
+              }`}
+              style={!ptrRefreshing ? { transform: `rotate(${ptrPullPx * 4}deg)` } : undefined}
+            />
           </div>
         )}
 
         {/* CONTENT BODY */}
-        <div className="flex-1 overflow-y-auto thin-scrollbar min-h-0">
+        <div
+          ref={bodyScrollRef}
+          onTouchStart={handlePtrTouchStart}
+          onTouchMove={handlePtrTouchMove}
+          onTouchEnd={handlePtrTouchEnd}
+          onTouchCancel={handlePtrTouchEnd}
+          className="flex-1 overflow-y-auto thin-scrollbar min-h-0"
+        >
           {/* YOUTUBE HOME (Shows where the Nuvio button lives before tapping it) */}
           {hostView === 'youtube-home' && (
             <div className="p-4 space-y-4">
@@ -2455,7 +2530,7 @@ export function MobilePreview({
                       </button>
                     </form>
                     <p className="text-[11px] text-[var(--yt-muted)] leading-relaxed">
-                      Links stay saved locally and secret keys are masked. The preview proxy never logs manifest URLs.
+                      Manifest links stay saved locally on your device. Cinemeta comes pre-installed once and can be removed anytime.
                     </p>
                     {addonInstallError && (
                       <div className="p-2.5 rounded-lg bg-[var(--yt-accent)]/10 text-[#FF4E45] text-[11px] flex items-start gap-2">
@@ -2463,50 +2538,6 @@ export function MobilePreview({
                         <span>{addonInstallError}</span>
                       </div>
                     )}
-                  </div>
-
-                  {/* Collapsed Official Public Addons */}
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowPublicAddons((v) => !v)}
-                      className="w-full h-8 px-2.5 rounded-lg bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-[11px] font-medium flex items-center justify-between transition-colors"
-                    >
-                      <span>{showPublicAddons ? 'Hide public addons' : '+ Browse public addons'}</span>
-                      {showPublicAddons ? (
-                        <ChevronUp className="h-3.5 w-3.5 text-[var(--yt-muted)]" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 text-[var(--yt-muted)]" />
-                      )}
-                    </button>
-                    {showPublicAddons &&
-                      PUBLIC_SUGGESTED_ADDONS.map((sug) => {
-                        const already = addons.some((a) => a.manifestUrl === sug.url);
-                        return (
-                          <div
-                            key={sug.url}
-                            className="p-2.5 rounded-lg bg-[var(--yt-surface)] flex items-center justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold truncate">{sug.name}</p>
-                              <p className="text-[10px] text-[var(--yt-muted)] truncate">
-                                {sug.role}
-                              </p>
-                            </div>
-                            <button
-                              onClick={() => installAddon(sug.url)}
-                              disabled={already || installingAddon}
-                              className={`h-7 px-2.5 rounded-md text-[11px] font-medium shrink-0 transition-colors ${
-                                already
-                                  ? 'bg-[var(--yt-surface-2)] text-[var(--yt-muted)]'
-                                  : 'bg-neutral-900 text-white dark:bg-white dark:text-[#0F0F0F]'
-                              }`}
-                            >
-                              {already ? 'Added' : 'Install'}
-                            </button>
-                          </div>
-                        );
-                      })}
                   </div>
 
                   {/* Installed List with enable/disable, reorder, and connection test */}
@@ -2521,7 +2552,7 @@ export function MobilePreview({
                     )}
                     {addons.map((addon, idx) => {
                       const isEnabled = addon.enabled !== false;
-                      const isRevealed = Boolean(revealedUrls[addon.manifestUrl]);
+                      const isCopied = copiedAddonUrl === addon.manifestUrl;
                       const testInfo = addonTestStatus[addon.manifestUrl];
                       const resNames = (addon.manifest.resources ?? [])
                         .map((r) => (typeof r === 'string' ? r : r.name))
@@ -2555,9 +2586,6 @@ export function MobilePreview({
                               className="accent-[var(--yt-accent)] h-4 w-4 shrink-0 mt-0.5 cursor-pointer"
                             />
                           </div>
-                          <p className="text-[10px] font-mono text-[var(--yt-muted)] break-all">
-                            {isRevealed ? addon.manifestUrl : redactManifestUrl(addon.manifestUrl)}
-                          </p>
                           <div className="flex items-center justify-between gap-1 pt-0.5">
                             <div className="flex items-center gap-1">
                               <button
@@ -2587,19 +2615,27 @@ export function MobilePreview({
                             </div>
                             <div className="flex items-center gap-1">
                               <button
-                                onClick={() =>
-                                  setRevealedUrls((p) => ({
-                                    ...p,
-                                    [addon.manifestUrl]: !p[addon.manifestUrl],
-                                  }))
-                                }
-                                aria-label="Toggle reveal link"
-                                className="h-6.5 w-6.5 rounded flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-white/10 text-neutral-500"
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(addon.manifestUrl).catch(() => {});
+                                  setCopiedAddonUrl(addon.manifestUrl);
+                                  window.setTimeout(() => {
+                                    setCopiedAddonUrl((cur) => (cur === addon.manifestUrl ? null : cur));
+                                  }, 1600);
+                                }}
+                                aria-label={`Copy manifest URL for ${addon.manifest.name}`}
+                                className="h-6.5 px-2 rounded flex items-center justify-center gap-1 hover:bg-neutral-100 dark:hover:bg-white/10 text-neutral-500 text-[10px] font-medium"
                               >
-                                {isRevealed ? (
-                                  <EyeOff className="h-3.5 w-3.5" />
+                                {isCopied ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-400" />
+                                    <span className="text-emerald-400">Copied</span>
+                                  </>
                                 ) : (
-                                  <Eye className="h-3.5 w-3.5" />
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Copy</span>
+                                  </>
                                 )}
                               </button>
                               <button
@@ -3047,11 +3083,42 @@ export function MobilePreview({
                   </div>
                 )}
 
+                {streamActionNotice && (
+                  <p className="text-[11px] text-emerald-400 px-1">{streamActionNotice}</p>
+                )}
+
                 {sortedStreams.map((st, idx) => (
                   <button
                     key={`${st.addonId}:${idx}`}
-                    onClick={() => startPlayback(st)}
-                    className="w-full p-3 rounded-lg border border-[var(--yt-border)] hover:bg-[var(--yt-surface-2)] text-left space-y-1.5 transition-colors"
+                    onClick={() => {
+                      if (streamLongPressedRef.current) {
+                        streamLongPressedRef.current = false;
+                        return;
+                      }
+                      startPlayback(st);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setStreamActionTarget(st);
+                    }}
+                    onPointerDown={() => {
+                      streamLongPressedRef.current = false;
+                      if (streamLongPressRef.current) window.clearTimeout(streamLongPressRef.current);
+                      streamLongPressRef.current = window.setTimeout(() => {
+                        streamLongPressedRef.current = true;
+                        setStreamActionTarget(st);
+                      }, 500);
+                    }}
+                    onPointerUp={() => {
+                      if (streamLongPressRef.current) window.clearTimeout(streamLongPressRef.current);
+                    }}
+                    onPointerCancel={() => {
+                      if (streamLongPressRef.current) window.clearTimeout(streamLongPressRef.current);
+                    }}
+                    onPointerLeave={() => {
+                      if (streamLongPressRef.current) window.clearTimeout(streamLongPressRef.current);
+                    }}
+                    className="w-full p-3 rounded-lg border border-[var(--yt-border)] hover:bg-[var(--yt-surface-2)] text-left space-y-1.5 transition-colors select-none"
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -3078,6 +3145,67 @@ export function MobilePreview({
                 ))}
               </div>
             </div>
+            {streamActionTarget && (
+              <div
+                className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+                onClick={() => setStreamActionTarget(null)}
+              >
+                <div
+                  className="w-full max-w-[270px] rounded-xl bg-[var(--yt-surface)] border border-[var(--yt-border)] p-3 space-y-2"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <p className="text-xs font-semibold truncate">
+                    {streamActionTarget.quality} · {streamActionTarget.addonName}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = streamActionTarget;
+                      const cleanUrl = target.url.split('?')[0].split('#')[0].toLowerCase();
+                      setStreamActionTarget(null);
+                      if (cleanUrl.endsWith('.m3u8') || cleanUrl.endsWith('.mpd')) {
+                        setStreamActionNotice('HLS/DASH playlists (.m3u8/.mpd) cannot be saved as a single file with DownloadManager.');
+                      } else {
+                        const a = document.createElement('a');
+                        a.href = target.url;
+                        a.target = '_blank';
+                        a.rel = 'noopener noreferrer';
+                        a.download = `${streamSheetTarget.label || 'video'}.mp4`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setStreamActionNotice('On Android, this queues in DownloadManager → Downloads.');
+                      }
+                      window.setTimeout(() => setStreamActionNotice(null), 3500);
+                    }}
+                    className="w-full h-9 px-3 rounded-lg bg-[var(--yt-accent)] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download to Downloads
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(streamActionTarget.url).catch(() => {});
+                      setStreamActionTarget(null);
+                      setStreamActionNotice('Copied stream link');
+                      window.setTimeout(() => setStreamActionNotice(null), 2200);
+                    }}
+                    className="w-full h-9 px-3 rounded-lg bg-[var(--yt-surface-2)] text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy stream link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStreamActionTarget(null)}
+                    className="w-full h-8 rounded-lg text-[11px] text-[var(--yt-muted)] hover:bg-[var(--yt-surface-2)]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

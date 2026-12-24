@@ -6,6 +6,7 @@ import { NuvioPlayerPreviewModal } from './components/NuvioPlayerPreviewModal';
 import { PatchCodeExplorer } from './components/PatchCodeExplorer';
 import { SetupGuideView } from './components/SetupGuideView';
 import { downloadMorpheRepoZip, estimateExtensionSize } from './lib/morpheRepoGenerator';
+import { fetchAddonManifest } from './lib/stremioClient';
 import {
   loadAddons,
   loadCollections,
@@ -84,6 +85,35 @@ export default function App() {
   useEffect(() => saveCollections(collections), [collections]);
   useEffect(() => saveWatchProgress(progressList), [progressList]);
   useEffect(() => saveWatchedIds(watchedIds), [watchedIds]);
+
+  // Pre-install Cinemeta once on first visit so new users have catalogs ready out of the box.
+  // Removing it afterwards will never re-add it on reload.
+  useEffect(() => {
+    const SEED_KEY = 'tubestream_defaults_seeded_v1';
+    try {
+      if (localStorage.getItem(SEED_KEY)) return;
+      localStorage.setItem(SEED_KEY, '1');
+    } catch {
+      return;
+    }
+    if (loadAddons().length > 0) return;
+    let cancelled = false;
+    const cinemetaUrl = 'https://v3-cinemeta.strem.io/manifest.json';
+    fetchAddonManifest(cinemetaUrl)
+      .then((addon) => {
+        if (cancelled) return;
+        setAddons((prev) => {
+          if (prev.length > 0) return prev;
+          return [{ ...addon, enabled: true }];
+        });
+      })
+      .catch(() => {
+        // Ignore offline/network errors silently; user can still install manually.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleDownloadZip = async () => {
     setDownloading(true);

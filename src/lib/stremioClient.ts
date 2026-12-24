@@ -13,12 +13,12 @@ export const PUBLIC_SUGGESTED_ADDONS = [
   {
     name: 'Cinemeta',
     role: 'Official Stremio catalogs & metadata (movies and series)',
-    url: 'https://v3-cinemeta.stremio.com/manifest.json',
+    url: 'https://v3-cinemeta.strem.io/manifest.json',
   },
   {
     name: 'OpenSubtitles v3',
     role: 'Official Stremio multi-language subtitle addon',
-    url: 'https://opensubtitles-v3.stremio.com/manifest.json',
+    url: 'https://opensubtitles-v3.strem.io/manifest.json',
   },
 ] as const;
 

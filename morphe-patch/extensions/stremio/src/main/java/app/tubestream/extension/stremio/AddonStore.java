@@ -26,9 +26,11 @@ import java.util.concurrent.Executors;
  * and hardware-backed Android Keystore AES-256-GCM encryption.
  */
 public final class AddonStore {
+    public static final String CINEMETA_URL = "https://v3-cinemeta.strem.io/manifest.json";
     private static final String PREF_NAME = "tubestream_addons_private";
     private static final String KEY_PAYLOAD = "manifest_urls_v1";
     private static final String KEY_DISABLED = "disabled_urls_v1";
+    private static final String KEY_DEFAULTS_SEEDED = "defaults_seeded_v1";
     private static final String KEYSTORE_ALIAS = "tubestream_stremio_master_key";
     private static final boolean ENCRYPT_ENABLED = true;
     private static volatile AddonStore instance;
@@ -63,9 +65,20 @@ public final class AddonStore {
     public synchronized List<String> getManifestUrls() {
         if (cachedUrls != null) return new ArrayList<>(cachedUrls);
         String raw = prefs.getString(KEY_PAYLOAD, null);
+        boolean seeded = prefs.getBoolean(KEY_DEFAULTS_SEEDED, false);
         if (raw == null || raw.isEmpty()) {
+            if (!seeded) {
+                List<String> defaults = new ArrayList<>();
+                defaults.add(CINEMETA_URL);
+                prefs.edit().putBoolean(KEY_DEFAULTS_SEEDED, true).apply();
+                save(defaults);
+                return new ArrayList<>(defaults);
+            }
             cachedUrls = new ArrayList<>();
             return new ArrayList<>();
+        }
+        if (!seeded) {
+            prefs.edit().putBoolean(KEY_DEFAULTS_SEEDED, true).apply();
         }
         try {
             String json = ENCRYPT_ENABLED ? decrypt(raw) : raw;
@@ -94,10 +107,16 @@ public final class AddonStore {
     }
 
     public synchronized void removeManifestUrl(String manifestUrl) {
+        if (manifestUrl == null) return;
+        String targetNorm = normalizeManifestUrl(manifestUrl);
         List<String> list = getManifestUrls();
-        list.remove(manifestUrl);
+        list.removeIf(u -> u.equals(manifestUrl) || (!targetNorm.isEmpty() && normalizeManifestUrl(u).equals(targetNorm)));
+        prefs.edit().putBoolean(KEY_DEFAULTS_SEEDED, true).apply();
         save(list);
         setEnabled(manifestUrl, true);
+        if (!targetNorm.isEmpty() && !targetNorm.equals(manifestUrl)) {
+            setEnabled(targetNorm, true);
+        }
     }
 
     private Set<String> getDisabledSetInternal() {
