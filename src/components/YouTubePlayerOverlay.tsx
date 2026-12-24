@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
-  Gauge,
   ListVideo,
   Lock,
   Pause,
@@ -952,16 +951,6 @@ export function YouTubePlayerOverlay({
                     <span className="text-[10px] text-[#C4C8D4] whitespace-nowrap">Episodes</span>
                   </button>
                 )}
-
-                <button
-                  onClick={() => setActiveMenu(activeMenu === 'speed' ? 'none' : 'speed')}
-                  className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-lg hover:bg-white/10 transition-colors min-h-[40px]"
-                >
-                  <Gauge className="h-4 w-4 text-white" />
-                  <span className="text-[10px] text-[#C4C8D4] tabular-nums whitespace-nowrap">
-                    {formatSpeed(speed)}
-                  </span>
-                </button>
               </div>
             </div>
           </div>
@@ -1037,40 +1026,6 @@ export function YouTubePlayerOverlay({
               <div className="flex-1 overflow-y-auto thin-scrollbar p-2.5 space-y-1">
                 {activeMenu === 'settings' && (
                   <>
-                    <button
-                      onClick={() => setActiveMenu('sources')}
-                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
-                    >
-                      <div>
-                        <p className="text-[13px] font-medium">Change stream source</p>
-                        <p className="text-[11px] text-[#B8BECA]">{stream.addonName}</p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
-                    </button>
-                    <button
-                      onClick={() => setActiveMenu('audio')}
-                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
-                    >
-                      <div>
-                        <p className="text-[13px] font-medium">Audio tracks</p>
-                        <p className="text-[11px] text-[#B8BECA]">
-                          {audioTracks[selectedAudioIdx]?.label || 'Default'}
-                        </p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
-                    </button>
-                    <button
-                      onClick={() => setActiveMenu('subs')}
-                      className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"
-                    >
-                      <div>
-                        <p className="text-[13px] font-medium">Subtitles</p>
-                        <p className="text-[11px] text-[#B8BECA]">
-                          {selectedSubId === 'off' ? 'Off' : 'Active'}
-                        </p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 text-[#B8BECA]" />
-                    </button>
                     <button
                       onClick={() => setActiveMenu('speed')}
                       className="w-full px-3 py-3 rounded-xl hover:bg-white/8 text-left flex items-center justify-between"

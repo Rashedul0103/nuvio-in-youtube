@@ -90,7 +90,7 @@ export function NuvioPlayerPreviewModal({
               Nuvio ExoPlayer Preview · Landscape
             </h2>
             <p className="text-[11px] sm:text-xs text-neutral-400 truncate">
-              Interactive preview of the Android Media3 player — tap Sources, Audio, Subtitles, Episodes, Speed, or Aspect.
+              Interactive preview of the Android Media3 player — tap Sources, Audio, Subtitles, Episodes, or Settings (Speed, Aspect, External).
             </p>
           </div>
           <button

@@ -5425,18 +5425,23 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -5508,12 +5513,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private static final int DRAG_BLOCKED = 3;
 
     // Nuvio OLED cinema palette
-    private static final int NUVIO_DRAWER_BG = Color.argb(238, 13, 15, 20);
+    private static final int NUVIO_DRAWER_BG = Color.argb(242, 13, 15, 20);
     private static final int NUVIO_DRAWER_BORDER = Color.argb(30, 255, 255, 255);
-    private static final int NUVIO_GLASS_BG = Color.argb(105, 16, 18, 24);
-    private static final int NUVIO_GLASS_BORDER = Color.argb(56, 255, 255, 255);
+    private static final int NUVIO_GLASS_BG = Color.argb(145, 16, 18, 24);
+    private static final int NUVIO_GLASS_BORDER = Color.argb(40, 255, 255, 255);
+    private static final int NUVIO_GLASS_BORDER_STRONG = Color.argb(54, 255, 255, 255);
     private static final int NUVIO_SELECTED_ROW = Color.argb(28, 255, 255, 255);
-    private static final int NUVIO_MUTED = Color.rgb(184, 190, 202);
+    private static final int NUVIO_MUTED = Color.rgb(196, 200, 212);
     private static final int NUVIO_INK = Color.rgb(11, 13, 18);
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -5598,7 +5604,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private FrameLayout centerControls;
     private FrameLayout centerPlaySlot;
     private ProgressBar bufferingSpinner;
-    private TextView dockSpeedLabel;
     private View dockSubDot;
     private Button unlockBtn;
     private TextView gestureHud;
@@ -5753,10 +5758,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(16), dp(14), dp(16), dp(22));
+        topBar.setPadding(dp(18), dp(14), dp(18), dp(22));
         topBar.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(215, 0, 0, 0), Color.argb(95, 0, 0, 0), Color.TRANSPARENT}
+            new int[]{Color.argb(204, 0, 0, 0), Color.argb(88, 0, 0, 0), Color.TRANSPARENT}
         ));
         rebuildOverlayBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
@@ -5768,6 +5773,24 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         root.addView(bottomBar, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
         ));
+
+        // Respect camera cutout safe insets while video & scrims extend full-bleed edge-to-edge
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 28) {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                int safeLeft = cutout != null ? cutout.getSafeInsetLeft() : 0;
+                int safeRight = cutout != null ? cutout.getSafeInsetRight() : 0;
+                int topPad = Math.max(dp(14), cutout != null ? cutout.getSafeInsetTop() : 0);
+                int baseH = dp(18);
+                if (topBar != null) {
+                    topBar.setPadding(baseH + safeLeft, topPad, baseH + safeRight, dp(22));
+                }
+                if (bottomBar != null) {
+                    bottomBar.setPadding(baseH + safeLeft, dp(22), baseH + safeRight, dp(8));
+                }
+            }
+            return insets;
+        });
 
         // Nuvio borderless center transport cluster (glass -10 / white Play / glass +10)
         centerControls = buildCenterControls();
@@ -6194,6 +6217,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void applyImmersiveMode() {
         try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                    getWindow().setAttributes(attrs);
+                }
+            }
             getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                     | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -6453,21 +6483,22 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private LinearLayout buildBottomBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setPadding(dp(16), dp(20), dp(16), dp(8));
+        bar.setPadding(dp(18), dp(22), dp(18), dp(8));
         bar.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.BOTTOM_TOP,
-            new int[]{Color.argb(232, 0, 0, 0), Color.argb(135, 0, 0, 0), Color.TRANSPARENT}
+            new int[]{Color.argb(230, 0, 0, 0), Color.argb(128, 0, 0, 0), Color.TRANSPARENT}
         ));
 
-        // Crisp Nuvio white cinema seekbar
+        // Sleek Nuvio 3.5dp white cinema seekbar with circular thumb
         seekBar = new SeekBar(this);
         seekBar.setMax(1000);
-        seekBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
-        seekBar.setSecondaryProgressTintList(ColorStateList.valueOf(Color.argb(115, 255, 255, 255)));
-        seekBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        seekBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(65, 255, 255, 255)));
+        seekBar.setBackground(null);
+        seekBar.setProgressDrawable(makeSeekBarTrackDrawable());
+        seekBar.setThumb(makeSeekBarThumbDrawable());
+        seekBar.setThumbOffset(dp(7));
         seekBar.setSplitTrack(false);
-        seekBar.setPadding(dp(6), dp(4), dp(6), dp(2));
+        seekBar.setMinimumHeight(dp(22));
+        seekBar.setPadding(dp(7), dp(4), dp(7), dp(4));
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
@@ -6503,19 +6534,20 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             }
         });
         bar.addView(seekBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(24)
         ));
 
         // Time row (elapsed on left, tappable remaining/total on right)
         LinearLayout timeRow = new LinearLayout(this);
         timeRow.setOrientation(LinearLayout.HORIZONTAL);
         timeRow.setGravity(Gravity.CENTER_VERTICAL);
-        timeRow.setPadding(dp(6), 0, dp(6), dp(8));
+        timeRow.setPadding(dp(7), 0, dp(7), dp(4));
 
         timeCurrent = new TextView(this);
         timeCurrent.setText("0:00");
         timeCurrent.setTextColor(Color.WHITE);
-        timeCurrent.setTextSize(12f);
+        timeCurrent.setTextSize(11.5f);
+        timeCurrent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         timeCurrent.setFontFeatureSettings("tnum");
         timeRow.addView(timeCurrent);
 
@@ -6524,7 +6556,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         timeEnd = new TextView(this);
         timeEnd.setText("-0:00");
         timeEnd.setTextColor(NUVIO_MUTED);
-        timeEnd.setTextSize(12f);
+        timeEnd.setTextSize(11.5f);
+        timeEnd.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         timeEnd.setFontFeatureSettings("tnum");
         timeEnd.setOnClickListener(v -> {
             showRemainingTime = !showRemainingTime;
@@ -6533,30 +6566,28 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         timeRow.addView(timeEnd);
         bar.addView(timeRow);
 
-        // Nuvio bottom quick-action dock
+        // Nuvio centered vector quick-action dock
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER);
+        dock.setPadding(0, dp(2), 0, 0);
 
-        dock.addView(createDockAction("⇄", "Sources", v -> openSourceMenu()), dockItemLp());
-        dock.addView(createDockAction("♪", "Audio", v -> openAudioMenu()), dockItemLp());
+        dock.addView(createDockAction(makeSourcesDrawable(Color.WHITE), "Sources", v -> openSourceMenu()), dockItemLp());
+        dock.addView(createDockAction(makeAudioDrawable(Color.WHITE), "Audio", v -> openAudioMenu()), dockItemLp());
 
-        LinearLayout subAction = createDockAction("CC", "Subtitles", v -> openSubtitleMenu());
+        LinearLayout subAction = createDockAction(makeSubtitlesDrawable(Color.WHITE), "Subtitles", v -> openSubtitleMenu());
         dockSubDot = new View(this);
         dockSubDot.setBackground(pillBg(Color.WHITE, 2));
         dockSubDot.setVisibility(captionsActive ? View.VISIBLE : View.GONE);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(14), dp(2));
+        dotLp.gravity = Gravity.CENTER_HORIZONTAL;
         dotLp.topMargin = dp(2);
         subAction.addView(dockSubDot, dotLp);
         dock.addView(subAction, dockItemLp());
 
         if (episodeIds != null && episodeIds.length > 0) {
-            dock.addView(createDockAction("≡", "Episodes", v -> openEpisodesMenu()), dockItemLp());
+            dock.addView(createDockAction(makeEpisodesDrawable(Color.WHITE), "Episodes", v -> openEpisodesMenu()), dockItemLp());
         }
-
-        LinearLayout speedAction = createDockAction("◷", formatSpeed(speed), v -> openSpeedMenu());
-        dockSpeedLabel = (TextView) speedAction.getChildAt(1);
-        dock.addView(speedAction, dockItemLp());
 
         bar.addView(dock, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -6568,31 +6599,78 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
     }
 
-    private LinearLayout createDockAction(String symbol, String label, View.OnClickListener listener) {
+    private LinearLayout createDockAction(Drawable icon, String label, View.OnClickListener listener) {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
-        item.setMinimumHeight(dp(42));
-        item.setPadding(dp(4), dp(4), dp(4), dp(3));
+        item.setMinimumHeight(dp(44));
+        item.setPadding(dp(6), dp(5), dp(6), dp(4));
         HostUiBridge.applyBoundedRipple(item);
         item.setOnClickListener(listener);
 
-        TextView iconTv = new TextView(this);
-        iconTv.setText(symbol);
-        iconTv.setTextColor(Color.WHITE);
-        iconTv.setTextSize(14f);
-        iconTv.setIncludeFontPadding(false);
-        item.addView(iconTv);
+        ImageView iconIv = new ImageView(this);
+        iconIv.setImageDrawable(icon);
+        iconIv.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.gravity = Gravity.CENTER_HORIZONTAL;
+        item.addView(iconIv, iconLp);
 
         TextView textTv = new TextView(this);
         textTv.setText(label);
         textTv.setTextColor(NUVIO_MUTED);
-        textTv.setTextSize(10f);
+        textTv.setTextSize(10.5f);
+        textTv.setGravity(Gravity.CENTER_HORIZONTAL);
+        textTv.setIncludeFontPadding(false);
         textTv.setSingleLine(true);
         textTv.setEllipsize(TextUtils.TruncateAt.END);
-        textTv.setPadding(0, dp(2), 0, 0);
-        item.addView(textTv);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        textLp.gravity = Gravity.CENTER_HORIZONTAL;
+        textLp.topMargin = dp(3);
+        item.addView(textTv, textLp);
         return item;
+    }
+
+    private Drawable makeSeekBarTrackDrawable() {
+        int trackHeight = Math.max(dp(3), Math.round(3.5f * getResources().getDisplayMetrics().density));
+        float radius = trackHeight / 2f;
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadius(radius);
+        bg.setColor(Color.argb(62, 255, 255, 255));
+
+        GradientDrawable secFill = new GradientDrawable();
+        secFill.setShape(GradientDrawable.RECTANGLE);
+        secFill.setCornerRadius(radius);
+        secFill.setColor(Color.argb(96, 255, 255, 255));
+        ClipDrawable secClip = new ClipDrawable(secFill, Gravity.START, ClipDrawable.HORIZONTAL);
+
+        GradientDrawable progFill = new GradientDrawable();
+        progFill.setShape(GradientDrawable.RECTANGLE);
+        progFill.setCornerRadius(radius);
+        progFill.setColor(Color.WHITE);
+        ClipDrawable progClip = new ClipDrawable(progFill, Gravity.START, ClipDrawable.HORIZONTAL);
+
+        LayerDrawable layers = new LayerDrawable(new Drawable[]{bg, secClip, progClip});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.secondaryProgress);
+        layers.setId(2, android.R.id.progress);
+        for (int i = 0; i < 3; i++) {
+            layers.setLayerHeight(i, trackHeight);
+            layers.setLayerGravity(i, Gravity.CENTER_VERTICAL);
+        }
+        return layers;
+    }
+
+    private Drawable makeSeekBarThumbDrawable() {
+        int size = dp(14);
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setShape(GradientDrawable.OVAL);
+        thumb.setColor(Color.WHITE);
+        thumb.setSize(size, size);
+        return thumb;
     }
 
     private FrameLayout buildCenterControls() {
@@ -6606,7 +6684,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         ));
 
         FrameLayout rewind = createPlayerCircle(
-            HostUiBridge.ICON_REPLAY_10, "↺ 10", 50, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER, Color.WHITE,
+            HostUiBridge.ICON_REPLAY_10, "↺ 10", 50, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER_STRONG, Color.WHITE,
             "Rewind 10 seconds", v -> {
                 seekRelative(-10_000L);
                 showHud("-10s");
@@ -6614,13 +6692,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             }
         );
         LinearLayout.LayoutParams rewindLp = new LinearLayout.LayoutParams(dp(50), dp(50));
-        rewindLp.setMargins(0, 0, dp(24), 0);
+        rewindLp.setMargins(0, 0, dp(28), 0);
         row.addView(rewind, rewindLp);
 
         // Nuvio hero Play/Pause button: crisp white circle with dark glyph
         centerPlaySlot = new FrameLayout(this);
-        centerPlaySlot.setBackground(pillBg(Color.argb(242, 255, 255, 255), 32));
-        centerPlaySlot.setElevation(dp(6));
+        centerPlaySlot.setBackground(pillBg(Color.argb(244, 255, 255, 255), 32));
+        centerPlaySlot.setElevation(dp(8));
         centerPlaySlot.setContentDescription("Play");
         centerPlaySlot.setOnClickListener(v -> {
             if (player == null) return;
@@ -6638,7 +6716,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         updatePlayPauseButton();
 
         FrameLayout forward = createPlayerCircle(
-            HostUiBridge.ICON_FORWARD_10, "10 ↻", 50, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER, Color.WHITE,
+            HostUiBridge.ICON_FORWARD_10, "10 ↻", 50, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER_STRONG, Color.WHITE,
             "Forward 10 seconds", v -> {
                 seekRelative(10_000L);
                 showHud("+10s");
@@ -6646,7 +6724,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             }
         );
         LinearLayout.LayoutParams forwardLp = new LinearLayout.LayoutParams(dp(50), dp(50));
-        forwardLp.setMargins(dp(24), 0, 0, 0);
+        forwardLp.setMargins(dp(28), 0, 0, 0);
         row.addView(forward, forwardLp);
 
         return shell;
@@ -6669,7 +6747,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             image.setImageDrawable(icon);
             image.setColorFilter(tintColor);
             image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            image.setPadding(dp(14), dp(14), dp(14), dp(14));
+            image.setPadding(dp(13), dp(13), dp(13), dp(13));
             button.addView(image, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             ));
@@ -6958,11 +7036,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         if (topBar == null) return;
         topBar.removeAllViews();
 
-        FrameLayout backBtn = createPlayerCircle(
-            HostUiBridge.ICON_BACK, "←", 40, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER, Color.WHITE,
+        FrameLayout backBtn = createIconCircle(
+            makeBackArrowDrawable(Color.WHITE), 38, NUVIO_GLASS_BG, NUVIO_GLASS_BORDER,
             "Back", v -> finish()
         );
-        topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -7036,6 +7114,125 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
         return button;
+    }
+
+    private Drawable makeBackArrowDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            canvas.drawLine(19f, 12f, 5f, 12f, stroke);
+            Path head = new Path();
+            head.moveTo(12f, 19f);
+            head.lineTo(5f, 12f);
+            head.lineTo(12f, 5f);
+            canvas.drawPath(head, stroke);
+        });
+    }
+
+    private Drawable makeSourcesDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            canvas.drawLine(4f, 8f, 20f, 8f, stroke);
+            Path right = new Path();
+            right.moveTo(16f, 4f);
+            right.lineTo(20f, 8f);
+            right.lineTo(16f, 12f);
+            canvas.drawPath(right, stroke);
+            canvas.drawLine(20f, 16f, 4f, 16f, stroke);
+            Path left = new Path();
+            left.moveTo(8f, 12f);
+            left.lineTo(4f, 16f);
+            left.lineTo(8f, 20f);
+            canvas.drawPath(left, stroke);
+        });
+    }
+
+    private Drawable makeAudioDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            canvas.drawLine(2f, 10f, 2f, 13f, stroke);
+            canvas.drawLine(6f, 6f, 6f, 17f, stroke);
+            canvas.drawLine(10f, 3f, 10f, 21f, stroke);
+            canvas.drawLine(14f, 8f, 14f, 15f, stroke);
+            canvas.drawLine(18f, 5f, 18f, 18f, stroke);
+            canvas.drawLine(22f, 10f, 22f, 13f, stroke);
+        });
+    }
+
+    private Drawable makeSubtitlesDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            RectF frame = new RectF(2f, 5f, 22f, 19f);
+            canvas.drawRoundRect(frame, 2.5f, 2.5f, stroke);
+            canvas.drawLine(6f, 15f, 10f, 15f, stroke);
+            canvas.drawLine(14f, 15f, 18f, 15f, stroke);
+            canvas.drawLine(6f, 11f, 8f, 11f, stroke);
+            canvas.drawLine(12f, 11f, 18f, 11f, stroke);
+        });
+    }
+
+    private Drawable makeEpisodesDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            canvas.drawLine(3f, 6f, 16f, 6f, stroke);
+            canvas.drawLine(3f, 12f, 12f, 12f, stroke);
+            canvas.drawLine(3f, 18f, 12f, 18f, stroke);
+            Path play = new Path();
+            play.moveTo(16f, 12f);
+            play.lineTo(21f, 15f);
+            play.lineTo(16f, 18f);
+            play.close();
+            canvas.drawPath(play, fill);
+        });
+    }
+
+    private interface VectorPainter {
+        void draw(Canvas canvas, Paint stroke, Paint fill);
+    }
+
+    private Drawable makeLucideDrawable(final int color, final VectorPainter painter) {
+        return new Drawable() {
+            private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            {
+                stroke.setColor(color);
+                stroke.setStyle(Paint.Style.STROKE);
+                stroke.setStrokeWidth(2.0f);
+                stroke.setStrokeCap(Paint.Cap.ROUND);
+                stroke.setStrokeJoin(Paint.Join.ROUND);
+
+                fill.setColor(color);
+                fill.setStyle(Paint.Style.FILL);
+            }
+
+            @Override
+            public void draw(Canvas canvas) {
+                float w = getBounds().width();
+                float h = getBounds().height();
+                if (w <= 0f || h <= 0f) return;
+                float scale = Math.min(w, h) / 24f;
+                float ox = getBounds().left + (w - 24f * scale) * 0.5f;
+                float oy = getBounds().top + (h - 24f * scale) * 0.5f;
+                canvas.save();
+                canvas.translate(ox, oy);
+                canvas.scale(scale, scale);
+                painter.draw(canvas, stroke, fill);
+                canvas.restore();
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+                stroke.setAlpha(alpha);
+                fill.setAlpha(alpha);
+            }
+
+            @Override
+            public void setColorFilter(ColorFilter cf) {
+                stroke.setColorFilter(cf);
+                fill.setColorFilter(cf);
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public int getOpacity() {
+                return PixelFormat.TRANSLUCENT;
+            }
+        };
     }
 
     private Drawable makePadlockDrawable(final int color) {
@@ -7210,9 +7407,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private void openSettingsMenu() {
         List<Choice> menu = new ArrayList<>();
         menu.add(new Choice("Video quality", null, "›", false, false, this::openQualityMenu));
-        menu.add(new Choice("Audio tracks", null, "›", false, false, this::openAudioMenu));
-        menu.add(new Choice("Subtitles", captionsActive ? "Active" : "Off", "›", false, false, this::openSubtitleMenu));
-        menu.add(new Choice("Change stream source", streamAddon != null ? streamAddon : null, "›", false, false, this::openSourceMenu));
         menu.add(new Choice("Playback speed", null, formatSpeed(speed), false, false, this::openSpeedMenu));
         menu.add(new Choice("Aspect ratio", null, ASPECT_NAMES[aspectMode], false, false, this::openAspectMenu));
         menu.add(new Choice("Open in external player", "VLC, MX Player, mpv", "↗", false, true, this::openInExternalPlayer));
@@ -7234,7 +7428,6 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             menu.add(new Choice(s == 1.0f ? "Normal (1×)" : formatSpeed(s), null, null, s == speed, true, () -> {
                 speed = s;
                 player.setPlaybackParameters(new PlaybackParameters(s));
-                if (dockSpeedLabel != null) dockSpeedLabel.setText(formatSpeed(s));
                 showHud("Speed · " + formatSpeed(s));
             }));
         }
