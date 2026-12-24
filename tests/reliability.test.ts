@@ -79,3 +79,32 @@ test('generated Android templates keep redirect guards and truthful subtitle con
   assert.match(player.content, /private String formatMs\(long ms\)/);
   assert.doesNotMatch(player.content, /subtitleDelayMs|Sync delay|openSubtitleDelayDialog/);
 });
+
+
+test('generated standalone ExoPlayer matches the optimized SurfaceView player', () => {
+  const files = generateMorpheRepoFiles({
+    ...DEFAULT_PATCH_CONFIG,
+    playerMode: 'v1-standalone',
+    patchGroup: 'app.tubestream',
+  });
+  const player = files.find(file => file.path.endsWith('/YouTubeStyledPlayerActivity.java'));
+
+  assert.ok(player, 'YouTubeStyledPlayerActivity.java should be generated');
+  assert.match(player.content, /new SurfaceView\(this\)/);
+  assert.match(player.content, /DefaultLoadControl/);
+  assert.match(player.content, /setBufferDurationsMs\([\s\S]*?1_500,[\s\S]*?3_000/);
+  assert.match(player.content, /setTargetBufferBytes\(\(lowRamDevice \? 48 : 96\) \* 1024 \* 1024\)/);
+  assert.match(player.content, /setHandleAudioBecomingNoisy\(true\)/);
+  assert.match(player.content, /syncUiTicker\(\)/);
+  assert.match(player.content, /main\.postDelayed\(this, 15_000L\)/);
+  assert.match(player.content, /buildCenterControls\(\)/);
+  assert.doesNotMatch(player.content, /androidx\.media3\.ui\.PlayerView/);
+  assert.doesNotMatch(player.content, /playerView\.setPlayer\(player\)/);
+
+  const gradle = files.find(file => file.path === 'extensions/stremio/build.gradle.kts');
+  const versions = files.find(file => file.path === 'gradle/libs.versions.toml');
+  assert.ok(gradle, 'Android extension Gradle file should be generated');
+  assert.ok(versions, 'Gradle version catalog should be generated');
+  assert.doesNotMatch(gradle.content, /media3\.ui/);
+  assert.doesNotMatch(versions.content, /media3-ui/);
+});

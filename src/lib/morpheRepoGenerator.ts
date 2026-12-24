@@ -38,7 +38,7 @@ export function estimateExtensionSize(config: PatchConfig): ExtensionSizeEstimat
       kb: reuseHostPlayer ? 0 : 4950,
       note: reuseHostPlayer
         ? 'Uses Android VideoView + external player handoff; no YouTube player launcher is registered'
-        : 'Bundles Media3 ExoPlayer + HLS + DataSource + UI (MKV, AC3, proxyHeaders, .srt/.vtt)',
+        : 'Bundles Media3 ExoPlayer + HLS + DataSource + Common; programmatic SurfaceView controls (MKV, AC3, proxyHeaders, .srt/.vtt)',
     },
     {
       label: 'Icons & color resources',
@@ -246,7 +246,6 @@ ${useOrgJson ? '' : 'gson = { module = "com.google.code.gson:gson", version.ref 
       : `media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 `
   }android-api-signature = { module = "com.toasttab.android:gummy-bears-api-26", version = "0.8.0" }
@@ -264,7 +263,6 @@ ${
     : `    implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.datasource)
-    implementation(libs.media3.ui)
     implementation(libs.media3.common)`
 }
 }`;
