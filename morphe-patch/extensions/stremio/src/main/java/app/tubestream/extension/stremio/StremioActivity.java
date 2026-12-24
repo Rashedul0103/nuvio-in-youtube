@@ -83,6 +83,8 @@ public final class StremioActivity extends Activity {
     private int heroIndex = 0;
 
     private String activeTab = "home";
+    /** null = the settings category list. */
+    private String settingsPage = null;
     private String discoverType = "all";
     private String discoverGenre = "All";
     private String discoverSort = "featured";
@@ -259,6 +261,11 @@ public final class StremioActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if ("settings".equals(activeTab) && settingsPage != null) {
+            settingsPage = null;
+            renderActiveTab();
+            return;
+        }
         if (activeCollectionId != null) {
             activeCollectionId = null;
             renderActiveTab();
@@ -438,6 +445,7 @@ public final class StremioActivity extends Activity {
             }
         }
         activeTab = tab;
+        settingsPage = null;
         if (!"library".equals(tab)) activeCollectionId = null;
         main.removeCallbacks(heroAutoAdvance);
         renderBottomNav();
@@ -579,6 +587,12 @@ public final class StremioActivity extends Activity {
 
         // Addon catalogs (no duplicate All/Movies/Series filter bar — full filtering lives in Search → Discover)
         List<CatalogRef> catalogs = collectCatalogs("all");
+        catalogs.removeIf(ref -> libraryStore.isCatalogHidden(catalogKey(ref)));
+        if (catalogs.isEmpty()) {
+            heroItems.clear();
+            heroSlot.removeAllViews();
+            bodyContainer.addView(label("All Home catalogs are hidden. Turn some on in Settings → Home.", 12, false, textSecondary));
+        }
         boolean firstHeroSeeded = false;
         for (CatalogRef ref : catalogs) {
             final LinearLayout sectionSlot = new LinearLayout(this);
@@ -1460,7 +1474,45 @@ public final class StremioActivity extends Activity {
 
     // ==================== SETTINGS TAB (5 SECTIONS) ====================
     private void renderSettingsTab() {
-        // 1. Appearance
+        if (settingsPage == null) {
+            renderSettingsRoot();
+            return;
+        }
+        Button back = flatButton("‹ Settings", accentColor);
+        back.setTextSize(13f);
+        back.setOnClickListener(v -> openSettingsPage(null));
+        bodyContainer.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        switch (settingsPage) {
+            case "appearance": renderAppearancePage(); break;
+            case "home": renderHomePage(); break;
+            case "playback": renderPlaybackPage(); break;
+            case "addons": renderAddonsPage(); break;
+            default: renderDataPage(); break;
+        }
+    }
+
+    private void openSettingsPage(String page) {
+        settingsPage = page;
+        renderActiveTab();
+        if (bodyContainer.getParent() instanceof ScrollView scroll) scroll.scrollTo(0, 0);
+    }
+
+    private void renderSettingsRoot() {
+        String[][] pages = {
+            {"appearance", "Appearance", "Theme and poster size"},
+            {"home", "Home", "Rows, hero and which catalogs show"},
+            {"addons", "Addons", "Install, order and test addons"},
+            {"playback", "Playback", "Languages, subtitles, buffer and streams"},
+            {"data", "Data & storage", "Backup, cache and reset"}
+        };
+        LinearLayout card = settingsCard();
+        for (String[] page : pages) {
+            card.addView(actionRow(page[1] + "  ›", page[2], () -> openSettingsPage(page[0])));
+        }
+        bodyContainer.addView(card);
+    }
+
+    private void renderAppearancePage() {
         bodyContainer.addView(sectionHeader("Appearance"));
         LinearLayout appCard = settingsCard();
         appCard.addView(label("Theme follows your active YouTube / Morphe colors automatically.", 12, false, textSecondary));
@@ -1476,9 +1528,10 @@ public final class StremioActivity extends Activity {
             }
         ));
         bodyContainer.addView(appCard);
+    }
 
-        // 2. Home & Layout
-        bodyContainer.addView(sectionHeader("Home & Layout"));
+    private void renderHomePage() {
+        bodyContainer.addView(sectionHeader("Home"));
         LinearLayout layoutCard = settingsCard();
         layoutCard.addView(label("Shelf rows per catalog", 13, true, textPrimary));
         layoutCard.addView(spacer(4));
@@ -1497,7 +1550,88 @@ public final class StremioActivity extends Activity {
             libraryStore.getAutoRotateHero(), v -> { libraryStore.setAutoRotateHero(v); renderActiveTab(); }));
         bodyContainer.addView(layoutCard);
 
-        // 3. Playback (speed & subtitles stay inside the player overlay)
+        bodyContainer.addView(sectionHeader("Catalogs on Home"));
+        LinearLayout catCard = settingsCard();
+        List<CatalogRef> catalogs = collectCatalogs("all");
+        if (catalogs.isEmpty()) {
+            catCard.addView(label("No catalogs yet. Add an addon first.", 12, false, textSecondary));
+        }
+        for (CatalogRef ref : catalogs) {
+            String key = catalogKey(ref);
+            catCard.addView(toggleRow(ref.label, ref.addon.name, !libraryStore.isCatalogHidden(key), v -> {
+                libraryStore.setCatalogHidden(key, !v);
+                heroItems.clear();
+                heroIndex = 0;
+                renderActiveTab();
+            }));
+        }
+        bodyContainer.addView(catCard);
+    }
+
+    /** Hashed so private addon URLs are not copied into plain preferences. */
+    private String catalogKey(CatalogRef ref) {
+        return Integer.toHexString((ref.addon.manifestUrl + "|" + ref.type + "|" + ref.id).hashCode());
+    }
+
+    private void renderLanguagePage() {
+        bodyContainer.addView(sectionHeader("Languages"));
+        LinearLayout langCard = settingsCard();
+        langCard.addView(actionRow("Audio language  ›", languageLabel(libraryStore.getAudioLang()),
+            () -> pickLanguage("Audio language", false)));
+        langCard.addView(actionRow("Subtitle language  ›", languageLabel(libraryStore.getSubLang()),
+            () -> pickLanguage("Subtitle language", true)));
+        langCard.addView(label("Picks matching tracks inside the video. Addon subtitles in this language are listed first in the player.",
+            11, false, textSecondary));
+        bodyContainer.addView(langCard);
+
+        bodyContainer.addView(sectionHeader("Subtitle style"));
+        LinearLayout subCard = settingsCard();
+        subCard.addView(label("Size", 13, true, textPrimary));
+        subCard.addView(spacer(4));
+        subCard.addView(segmentedRow(
+            new String[][]{{"0", "Small"}, {"1", "Normal"}, {"2", "Large"}, {"3", "XL"}},
+            String.valueOf(libraryStore.getSubSizeIdx()),
+            val -> { libraryStore.setSubSizeIdx(Integer.parseInt(val)); renderActiveTab(); }));
+        subCard.addView(spacer(8));
+        subCard.addView(label("Color", 13, true, textPrimary));
+        subCard.addView(spacer(4));
+        subCard.addView(segmentedRow(
+            new String[][]{{"0", "White"}, {"1", "Yellow"}, {"2", "Cyan"}},
+            String.valueOf(libraryStore.getSubColorIdx()),
+            val -> { libraryStore.setSubColorIdx(Integer.parseInt(val)); renderActiveTab(); }));
+        subCard.addView(toggleRow("Bold text", "Heavier subtitle font",
+            libraryStore.getSubBold(), v -> { libraryStore.setSubBold(v); renderActiveTab(); }));
+        subCard.addView(toggleRow("Background box", "Dark box behind subtitles",
+            libraryStore.getSubBackground(), v -> { libraryStore.setSubBackground(v); renderActiveTab(); }));
+        bodyContainer.addView(subCard);
+    }
+
+    private String languageLabel(String code) {
+        if (code.isEmpty()) return "Default";
+        if ("off".equals(code)) return "Off";
+        String name = java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH);
+        return name.isEmpty() ? code : name;
+    }
+
+    private void pickLanguage(String heading, boolean subtitles) {
+        List<String> codes = new ArrayList<>();
+        codes.add("");
+        if (subtitles) codes.add("off");
+        Collections.addAll(codes, "en", "bn", "hi", "ar", "tr", "ur", "ja", "ko", "es", "fr");
+        CharSequence[] labels = new CharSequence[codes.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = languageLabel(codes.get(i));
+        new AlertDialog.Builder(this)
+            .setTitle(heading)
+            .setItems(labels, (d, idx) -> {
+                if (subtitles) libraryStore.setSubLang(codes.get(idx));
+                else libraryStore.setAudioLang(codes.get(idx));
+                renderActiveTab();
+            })
+            .show();
+    }
+
+    private void renderPlaybackPage() {
+        renderLanguagePage();
         bodyContainer.addView(sectionHeader("Playback"));
         LinearLayout playCard = settingsCard();
         playCard.addView(label("Stream sorting", 13, true, textPrimary));
@@ -1528,15 +1662,23 @@ public final class StremioActivity extends Activity {
             libraryStore.getRememberProgress(), v -> { libraryStore.setRememberProgress(v); renderActiveTab(); }));
         playCard.addView(toggleRow("Auto-open external player on error", "Launch VLC / MX / mpv automatically if playback fails",
             libraryStore.getAutoExternalOnError(), v -> { libraryStore.setAutoExternalOnError(v); renderActiveTab(); }));
+        playCard.addView(spacer(8));
+        playCard.addView(label("Buffer size", 13, true, textPrimary));
+        playCard.addView(spacer(4));
+        playCard.addView(segmentedRow(
+            new String[][]{{"0", "Less data"}, {"1", "Balanced"}, {"2", "Fewer pauses"}},
+            String.valueOf(libraryStore.getBufferMode()),
+            val -> { libraryStore.setBufferMode(Integer.parseInt(val)); renderActiveTab(); }));
         TextView note = label(
-            "Subtitles (CC, size & sync delay), playback speed, screen lock, and swipe gestures live inside the video player overlay.",
+            "Less data downloads less ahead. Fewer pauses downloads more ahead and uses more memory. Applies to the next video.",
             11, false, textSecondary
         );
         note.setPadding(0, dp(6), 0, 0);
         playCard.addView(note);
         bodyContainer.addView(playCard);
+    }
 
-        // 4. Addons & Sources
+    private void renderAddonsPage() {
         bodyContainer.addView(sectionHeader("Addons & Sources"));
         LinearLayout addonCard = settingsCard();
         EditText input = new EditText(this);
@@ -1729,8 +1871,9 @@ public final class StremioActivity extends Activity {
             addonCard.addView(btnScroll);
         }
         bodyContainer.addView(addonCard);
+    }
 
-        // 5. Data & Storage (SAF JSON Export / Import + cache cleanup with confirm dialogs)
+    private void renderDataPage() {
         bodyContainer.addView(sectionHeader("Data & Storage"));
         LinearLayout dataCard = settingsCard();
 

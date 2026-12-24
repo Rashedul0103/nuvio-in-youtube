@@ -42,6 +42,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -395,9 +396,16 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         applyProxyHeaders(proxyHeadersJson);
 
         try {
-            player = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
-                .build();
+            ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory));
+            int bufferMode = libraryStore.getBufferMode();
+            if (bufferMode != 1) {
+                DefaultLoadControl.Builder load = new DefaultLoadControl.Builder();
+                if (bufferMode == 0) load.setBufferDurationsMs(15_000, 25_000, 2_000, 4_000);
+                else load.setBufferDurationsMs(60_000, 180_000, 3_000, 6_000);
+                playerBuilder.setLoadControl(load.build());
+            }
+            player = playerBuilder.build();
             player.setVideoSurfaceView(videoSurface);
             applyTrackPreferences();
 
@@ -854,6 +862,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private void applySubtitleStyle() {
         if (subtitleText == null) return;
         subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, SUB_SIZE_SP[subtitleSizeIdx]);
+        int[] colors = {Color.WHITE, Color.YELLOW, Color.CYAN};
+        subtitleText.setTextColor(colors[libraryStore.getSubColorIdx()]);
+        subtitleText.setTypeface(android.graphics.Typeface.DEFAULT,
+            libraryStore.getSubBold() ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
         subtitleText.setBackground(libraryStore.getSubBackground() ? pillBg(Color.argb(150, 0, 0, 0), 6) : null);
         subtitleText.setPadding(dp(12), dp(4), dp(12), dp(4));
         positionSubtitles();

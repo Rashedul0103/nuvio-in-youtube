@@ -396,6 +396,23 @@ public final class LibraryStore {
     public synchronized int getAspectMode() { return Math.max(0, Math.min(2, prefs.getInt("pref_aspect", 0))); }
     public synchronized void setAspectMode(int m) { prefs.edit().putInt("pref_aspect", m).apply(); }
 
+    public synchronized int getSubColorIdx() { return Math.max(0, Math.min(2, prefs.getInt("pref_sub_color", 0))); }
+    public synchronized void setSubColorIdx(int i) { prefs.edit().putInt("pref_sub_color", i).apply(); }
+    public synchronized boolean getSubBold() { return prefs.getBoolean("pref_sub_bold", false); }
+    public synchronized void setSubBold(boolean v) { prefs.edit().putBoolean("pref_sub_bold", v).apply(); }
+    /** 0 = less data, 1 = balanced, 2 = fewer pauses. */
+    public synchronized int getBufferMode() { return Math.max(0, Math.min(2, prefs.getInt("pref_buffer", 1))); }
+    public synchronized void setBufferMode(int m) { prefs.edit().putInt("pref_buffer", m).apply(); }
+    public synchronized boolean isCatalogHidden(String key) {
+        return prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()).contains(key);
+    }
+    public synchronized void setCatalogHidden(String key, boolean hidden) {
+        Set<String> set = new HashSet<>(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()));
+        if (hidden) set.add(key);
+        else set.remove(key);
+        prefs.edit().putStringSet("pref_hidden_catalogs", set).apply();
+    }
+
     public synchronized void resetSettings() {
         prefs.edit()
             .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
@@ -405,6 +422,8 @@ public final class LibraryStore {
             .remove("pref_remember_progress").remove("pref_auto_external_error")
             .remove("pref_sub_size").remove("pref_sub_bg").remove("pref_sub_lang")
             .remove("pref_audio_lang").remove("pref_aspect")
+            .remove("pref_sub_color").remove("pref_sub_bold").remove("pref_buffer")
+            .remove("pref_hidden_catalogs")
             .apply();
     }
 
