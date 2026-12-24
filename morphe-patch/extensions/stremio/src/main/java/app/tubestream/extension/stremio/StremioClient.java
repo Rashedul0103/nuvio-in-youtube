@@ -30,6 +30,8 @@ import java.util.List;
 public final class StremioClient {
     private static final int CONNECT_TIMEOUT_MS = 3500;
     private static final int READ_TIMEOUT_MS = 6000;
+    private static final int STREAM_CONNECT_TIMEOUT_MS = 5000;
+    private static final int STREAM_READ_TIMEOUT_MS = 12000;
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
@@ -364,8 +366,12 @@ public final class StremioClient {
         try {
             String encodedType = encodeSegment(type);
             String encodedId = encodeSegment(videoId);
-            // Never cache stream responses (debrid URLs often expire)
-            Result<JSONObject> res = getJson(buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId)));
+            // Never cache stream responses (debrid URLs often expire); use longer timeout for cold scraping/TLS
+            Result<JSONObject> res = getJson(
+                buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId)),
+                STREAM_CONNECT_TIMEOUT_MS,
+                STREAM_READ_TIMEOUT_MS
+            );
             if (res.error != null || res.data == null) return Result.fail(res.error);
 
             StreamBatch batch = new StreamBatch();
@@ -611,6 +617,10 @@ public final class StremioClient {
     }
 
     private Result<JSONObject> getJson(String targetUrl) {
+        return getJson(targetUrl, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private Result<JSONObject> getJson(String targetUrl, int connectTimeoutMs, int readTimeoutMs) {
         String current = targetUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             if (!current.startsWith("https://") && !current.startsWith("http://")) {
@@ -621,8 +631,8 @@ public final class StremioClient {
             try {
                 conn = (HttpURLConnection) new URL(current).openConnection();
                 conn.setRequestMethod("GET");
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
@@ -662,7 +672,7 @@ public final class StremioClient {
                 reusable = true; // fully read: keep the socket for the next request
                 return Result.ok(new JSONObject(body.toString()));
             } catch (SocketTimeoutException e) {
-                return Result.fail("Addon timed out (" + (READ_TIMEOUT_MS / 1000) + "s).");
+                return Result.fail("Addon timed out (" + (readTimeoutMs / 1000) + "s).");
             } catch (Throwable t) {
                 return Result.fail("Addon unreachable. Check connection or manifest link.");
             } finally {

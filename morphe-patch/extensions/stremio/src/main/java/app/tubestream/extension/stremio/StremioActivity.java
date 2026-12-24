@@ -74,6 +74,8 @@ public final class StremioActivity extends Activity {
     private final ExecutorService catalogExecutor = Executors.newFixedThreadPool(3);
     private final ExecutorService tapExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService tapFanoutPool = Executors.newFixedThreadPool(4);
+    private final ExecutorService streamExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService streamFanoutPool = Executors.newFixedThreadPool(6);
     private final ExecutorService manifestPool = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private StremioClient client;
@@ -411,6 +413,8 @@ public final class StremioActivity extends Activity {
         catalogExecutor.shutdownNow();
         tapExecutor.shutdownNow();
         tapFanoutPool.shutdownNow();
+        streamExecutor.shutdownNow();
+        streamFanoutPool.shutdownNow();
         manifestPool.shutdownNow();
     }
 
@@ -3909,7 +3913,7 @@ public final class StremioActivity extends Activity {
         st.streamErrors.clear();
         renderDetailsSources(st);
 
-        safeTapExec(() -> {
+        safeStreamExec(() -> {
             List<LoadedAddon> streamAddons = new ArrayList<>();
             for (LoadedAddon addon : addons) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
@@ -3932,15 +3936,29 @@ public final class StremioActivity extends Activity {
             });
 
             CompletionService<AddonStreamResult> ecs =
-                new ExecutorCompletionService<>(tapFanoutPool);
+                new ExecutorCompletionService<>(streamFanoutPool);
             List<Future<AddonStreamResult>> futures = new ArrayList<>();
             try {
                 for (LoadedAddon addon : streamAddons) {
                     final String aName = addon.name;
-                    Future<AddonStreamResult> f = ecs.submit(() -> new AddonStreamResult(
-                        aName,
-                        client.fetchHttpStreams(addon.manifestUrl, aName, st.type, videoId)
-                    ));
+                    final String aUrl = addon.manifestUrl;
+                    Future<AddonStreamResult> f = ecs.submit(() -> {
+                        StremioClient.Result<StremioClient.StreamBatch> res =
+                            client.fetchHttpStreams(aUrl, aName, st.type, videoId);
+                        // One automatic quick retry on cold timeout / unreachable socket error
+                        if (res != null && res.error != null && !Thread.currentThread().isInterrupted()
+                            && gen == detailsGeneration && streamGen == st.streamRequestGen
+                            && isTransientStreamError(res.error)) {
+                            try { Thread.sleep(350L); } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                return new AddonStreamResult(aName, res);
+                            }
+                            if (gen == detailsGeneration && streamGen == st.streamRequestGen) {
+                                res = client.fetchHttpStreams(aUrl, aName, st.type, videoId);
+                            }
+                        }
+                        return new AddonStreamResult(aName, res);
+                    });
                     futures.add(f);
                     synchronized (st.activeStreamFutures) {
                         st.activeStreamFutures.add(f);
@@ -3960,14 +3978,22 @@ public final class StremioActivity extends Activity {
             List<String> errs = new ArrayList<>();
             int skippedTotal = 0;
             int doneCount = 0;
-            long deadline = System.currentTimeMillis() + 6500L;
+            boolean hitDeadline = false;
+            long deadline = System.currentTimeMillis() + 15000L;
 
             for (int i = 0; i < futures.size(); i++) {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen) break;
-                long rem = Math.max(80L, deadline - System.currentTimeMillis());
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) {
+                    hitDeadline = true;
+                    break;
+                }
                 try {
-                    Future<AddonStreamResult> done = ecs.poll(rem, TimeUnit.MILLISECONDS);
-                    if (done == null) break;
+                    Future<AddonStreamResult> done = ecs.poll(Math.max(80L, rem), TimeUnit.MILLISECONDS);
+                    if (done == null) {
+                        hitDeadline = true;
+                        break;
+                    }
                     doneCount++;
                     AddonStreamResult wrapped = done.get();
                     String addonName = wrapped != null ? wrapped.addonName : "Addon";
@@ -4004,6 +4030,10 @@ public final class StremioActivity extends Activity {
                 });
             }
 
+            if (hitDeadline && collected.isEmpty() && errs.isEmpty()) {
+                errs.add("Addons took too long to respond on first load. Tap Retry sources.");
+            }
+
             for (Future<?> f : futures) {
                 try { f.cancel(true); } catch (Throwable ignored) {}
             }
@@ -4011,12 +4041,21 @@ public final class StremioActivity extends Activity {
                 st.activeStreamFutures.removeAll(futures);
             }
 
+            final List<String> finalErrs = new ArrayList<>(errs);
             main.post(() -> {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen || activeDetails != st) return;
+                st.streamErrors.clear();
+                st.streamErrors.addAll(finalErrs);
                 st.streamsLoading = false;
                 renderDetailsSources(st);
             });
         });
+    }
+
+    private boolean isTransientStreamError(String err) {
+        if (err == null) return false;
+        String lower = err.toLowerCase(java.util.Locale.US);
+        return lower.contains("timed out") || lower.contains("unreachable") || lower.contains("http 5");
     }
 
     private void sortStreamCandidates(List<StremioClient.StreamCandidate> list) {
@@ -4915,6 +4954,13 @@ public final class StremioActivity extends Activity {
         if (task == null || isFinishing() || isDestroyed() || tapExecutor.isShutdown()) return;
         try {
             tapExecutor.execute(task);
+        } catch (Throwable ignored) {}
+    }
+
+    private void safeStreamExec(Runnable task) {
+        if (task == null || isFinishing() || isDestroyed() || streamExecutor.isShutdown()) return;
+        try {
+            streamExecutor.execute(task);
         } catch (Throwable ignored) {}
     }
 
