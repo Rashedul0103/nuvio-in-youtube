@@ -507,6 +507,10 @@ public final class LibraryStore {
     public synchronized void setHideWatched(boolean v) { prefs.edit().putBoolean("pref_hide_watched", v).apply(); }
     public synchronized boolean getCompactPosters() { return prefs.getBoolean("pref_compact_posters", false); }
     public synchronized void setCompactPosters(boolean v) { prefs.edit().putBoolean("pref_compact_posters", v).apply(); }
+    public synchronized boolean getShowPosterTitles() { return prefs.getBoolean("pref_show_poster_titles", true); }
+    public synchronized void setShowPosterTitles(boolean v) { prefs.edit().putBoolean("pref_show_poster_titles", v).apply(); }
+    public synchronized boolean getShowPosterYear() { return prefs.getBoolean("pref_show_poster_year", true); }
+    public synchronized void setShowPosterYear(boolean v) { prefs.edit().putBoolean("pref_show_poster_year", v).apply(); }
     public synchronized String getStreamSort() { return prefs.getString("pref_stream_sort", "quality"); }
     public synchronized void setStreamSort(String v) { prefs.edit().putString("pref_stream_sort", v != null ? v : "quality").apply(); }
     public synchronized String getLibrarySort() { return prefs.getString("pref_library_sort", "recent"); }
@@ -585,6 +589,7 @@ public final class LibraryStore {
             .remove("pref_theme_mode")
             .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
             .remove("pref_hide_watched").remove("pref_compact_posters")
+            .remove("pref_show_poster_titles").remove("pref_show_poster_year")
             .remove("pref_stream_sort").remove("pref_library_sort")
             .remove("pref_double_tap_seek").remove("pref_autoplay_next")
             .remove("pref_remember_progress").remove("pref_auto_external_error")
@@ -621,6 +626,8 @@ public final class LibraryStore {
             settings.put("autoRotateHero", getAutoRotateHero());
             settings.put("hideWatched", getHideWatched());
             settings.put("compactPosters", getCompactPosters());
+            settings.put("showPosterTitles", getShowPosterTitles());
+            settings.put("showPosterYear", getShowPosterYear());
             settings.put("streamSort", getStreamSort());
             settings.put("librarySort", getLibrarySort());
             settings.put("doubleTapSeekSec", getDoubleTapSeekSec());
@@ -675,6 +682,8 @@ public final class LibraryStore {
                 setAutoRotateHero(settings.optBoolean("autoRotateHero", true));
                 setHideWatched(settings.optBoolean("hideWatched", false));
                 setCompactPosters(settings.optBoolean("compactPosters", false));
+                setShowPosterTitles(settings.optBoolean("showPosterTitles", true));
+                setShowPosterYear(settings.optBoolean("showPosterYear", true));
                 setStreamSort(settings.optString("streamSort", "quality"));
                 setLibrarySort(settings.optString("librarySort", "recent"));
                 setDoubleTapSeekSec(settings.optInt("doubleTapSeekSec", 10));

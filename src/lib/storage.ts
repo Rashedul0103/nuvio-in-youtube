@@ -32,6 +32,8 @@ export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   doubleTapSeekSec: 10,
   autoExternalOnError: false,
   wifiOnlyDownloads: true,
+  showPosterTitles: true,
+  showPosterYear: true,
 };
 
 export const DEFAULT_PATCH_CONFIG: PatchConfig = {

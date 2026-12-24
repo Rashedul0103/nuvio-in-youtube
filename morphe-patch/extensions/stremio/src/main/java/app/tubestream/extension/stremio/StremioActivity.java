@@ -2873,6 +2873,13 @@ public final class StremioActivity extends Activity {
         ));
         appCard.addView(spacer(5));
         appCard.addView(label("Compact fits more posters per shelf on smaller screens.", 11, false, textSecondary));
+        appCard.addView(spacer(10));
+        appCard.addView(divider());
+        appCard.addView(toggleRow("Show poster titles", "Display title text under each poster",
+            libraryStore.getShowPosterTitles(), v -> libraryStore.setShowPosterTitles(v)));
+        appCard.addView(divider());
+        appCard.addView(toggleRow("Show poster year", "Display release year under each poster",
+            libraryStore.getShowPosterYear(), v -> libraryStore.setShowPosterYear(v)));
         bodyContainer.addView(appCard);
     }
 
@@ -4669,6 +4676,8 @@ public final class StremioActivity extends Activity {
         episodeLabels = new String[st.sortedEpisodes.size()];
         int resumedIdx = -1;
         int firstUnwatchedIdx = -1;
+        int firstRegularIdx = -1;
+        int firstRegularUnwatchedIdx = -1;
         for (int i = 0; i < st.sortedEpisodes.size(); i++) {
             JSONObject ep = st.sortedEpisodes.get(i);
             int sNum = ep.optInt("season", 1);
@@ -4676,16 +4685,22 @@ public final class StremioActivity extends Activity {
             String eid = ep.optString("id", "");
             episodeIds[i] = eid;
             episodeLabels[i] = "S" + sNum + "E" + eNum + " · " + ep.optString("title", "Episode " + eNum);
+            if (sNum > 0 && firstRegularIdx < 0) firstRegularIdx = i;
             if (!eid.isEmpty()) {
                 boolean watched = libraryStore.isWatched(eid);
                 long pos = libraryStore.getPositionMs(eid);
                 if (!watched && pos > 5000L && resumedIdx < 0) resumedIdx = i;
                 if (!watched && firstUnwatchedIdx < 0) firstUnwatchedIdx = i;
+                if (sNum > 0 && !watched && firstRegularUnwatchedIdx < 0) firstRegularUnwatchedIdx = i;
             }
         }
 
         if (!st.sortedEpisodes.isEmpty()) {
-            int pickIdx = resumedIdx >= 0 ? resumedIdx : (firstUnwatchedIdx >= 0 ? firstUnwatchedIdx : 0);
+            // Prefer regular seasons (> 0) over Season 0 (Specials) for default selection
+            int pickIdx = resumedIdx >= 0 ? resumedIdx
+                : (firstRegularUnwatchedIdx >= 0 ? firstRegularUnwatchedIdx
+                : (firstRegularIdx >= 0 ? firstRegularIdx
+                : (firstUnwatchedIdx >= 0 ? firstUnwatchedIdx : 0)));
             JSONObject ep = st.sortedEpisodes.get(pickIdx);
             st.selectedSeason = ep.optInt("season", st.seasons.isEmpty() ? 1 : st.seasons.get(0));
             st.selectedVideoId = ep.optString("id", st.metaId);
@@ -5328,7 +5343,7 @@ public final class StremioActivity extends Activity {
         for (int s : st.seasons) {
             boolean active = s == st.selectedSeason;
             Button sb = new Button(this);
-            sb.setText("Season " + s);
+            sb.setText(s == 0 ? "Specials" : ("Season " + s));
             sb.setAllCaps(false);
             sb.setTextSize(11f);
             sb.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
@@ -5522,10 +5537,33 @@ public final class StremioActivity extends Activity {
                 if (!"all".equals(filterType) && !filterType.equals(t)) continue;
                 if (excludeSearchOnly && isSearchOnlyCatalog(c)) continue;
                 boolean showInHome = c.optBoolean("showInHome", true);
-                out.add(new CatalogRef(addon, t, id, name + " · " + addon.name, showInHome));
+                out.add(new CatalogRef(addon, t, id, formatCatalogHeading(name, t), showInHome));
             }
         }
         return out;
+    }
+
+    private static String formatCatalogHeading(String rawName, String type) {
+        String name = rawName != null ? rawName.trim() : "";
+        String t = type != null ? type.trim().toLowerCase(java.util.Locale.US) : "";
+        if (name.isEmpty()) {
+            if ("movie".equals(t)) return "Movies";
+            if ("series".equals(t)) return "Series";
+            return t.isEmpty() ? "Catalog" : (Character.toUpperCase(t.charAt(0)) + t.substring(1));
+        }
+        String lower = name.toLowerCase(java.util.Locale.US);
+        if ("movie".equals(t)) {
+            if (!lower.contains("movie") && !lower.contains("film")) return name + " Movies";
+            return name;
+        }
+        if ("series".equals(t)) {
+            if (!lower.contains("series") && !lower.contains("show") && !lower.contains("tv")) return name + " Series";
+            return name;
+        }
+        if (!t.isEmpty() && !lower.contains(t)) {
+            return name + " " + Character.toUpperCase(t.charAt(0)) + t.substring(1);
+        }
+        return name;
     }
 
     private List<CatalogRef> collectSearchCatalogs() {
@@ -5545,7 +5583,7 @@ public final class StremioActivity extends Activity {
                 if (t.isEmpty() || id.isEmpty()) continue;
                 String key = addon.manifestUrl + "|" + t + "|" + id;
                 if (!seen.add(key)) continue;
-                CatalogRef ref = new CatalogRef(addon, t, id, name + " · " + addon.name, false);
+                CatalogRef ref = new CatalogRef(addon, t, id, formatCatalogHeading(name, t), false);
                 if ("movie".equals(t) || "series".equals(t)) {
                     preferred.add(ref);
                 } else {
@@ -5690,17 +5728,19 @@ public final class StremioActivity extends Activity {
             fillWidth ? ViewGroup.LayoutParams.WRAP_CONTENT : posterH
         ));
 
-        TextView t = label(name, 11, true, textPrimary);
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(dp(1), dp(4), dp(1), 0);
-        card.addView(t);
+        if (libraryStore.getShowPosterTitles()) {
+            TextView t = label(name, 11, true, textPrimary);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            t.setPadding(dp(1), dp(4), dp(1), 0);
+            card.addView(t);
+        }
 
-        if (!sub.isEmpty()) {
+        if (libraryStore.getShowPosterYear() && !sub.isEmpty()) {
             TextView s = label(sub, 10, false, textSecondary);
             s.setSingleLine(true);
             s.setEllipsize(TextUtils.TruncateAt.END);
-            s.setPadding(dp(1), 0, dp(1), 0);
+            s.setPadding(dp(1), libraryStore.getShowPosterTitles() ? 0 : dp(4), dp(1), 0);
             card.addView(s);
         }
 

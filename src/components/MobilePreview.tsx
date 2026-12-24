@@ -163,6 +163,29 @@ interface CatalogRowState {
   error?: string;
 }
 
+function formatCatalogHeading(rawName: string | undefined, type: string | undefined): string {
+  const name = (rawName || '').trim();
+  const t = (type || '').trim().toLowerCase();
+  if (!name) {
+    if (t === 'movie') return 'Movies';
+    if (t === 'series') return 'Series';
+    return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Catalog';
+  }
+  const lower = name.toLowerCase();
+  if (t === 'movie') {
+    if (!lower.includes('movie') && !lower.includes('film')) return `${name} Movies`;
+    return name;
+  }
+  if (t === 'series') {
+    if (!lower.includes('series') && !lower.includes('show') && !lower.includes('tv')) return `${name} Series`;
+    return name;
+  }
+  if (t && !lower.includes(t)) {
+    return `${name} ${t.charAt(0).toUpperCase() + t.slice(1)}`;
+  }
+  return name;
+}
+
 function PosterImage({
   src,
   alt,
@@ -377,7 +400,7 @@ export function MobilePreview({
     setCatalogRows(
       capped.map(({ addon, catalog }) => ({
         key: `${addon.manifest.id}:${catalog.type}:${catalog.id}`,
-        title: catalog.name ? `${catalog.name}` : `${catalog.type === 'series' ? 'Series' : 'Movies'}`,
+        title: formatCatalogHeading(catalog.name, catalog.type),
         type: catalog.type,
         addonName: addon.manifest.name,
         items: [],
@@ -1455,7 +1478,9 @@ export function MobilePreview({
                                   className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              {(layoutPrefs.showPosterTitles ?? true) && (
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -1484,7 +1509,9 @@ export function MobilePreview({
                                   className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              {(layoutPrefs.showPosterTitles ?? true) && (
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -1549,7 +1576,9 @@ export function MobilePreview({
                                     className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                   />
                                 </div>
-                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                                {(layoutPrefs.showPosterTitles ?? true) && (
+                                  <p className="text-[11px] font-medium truncate">{item.name}</p>
+                                )}
                               </button>
                             ))}
                           </div>
@@ -1568,7 +1597,9 @@ export function MobilePreview({
                                     className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                   />
                                 </div>
-                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                                {(layoutPrefs.showPosterTitles ?? true) && (
+                                  <p className="text-[11px] font-medium truncate">{item.name}</p>
+                                )}
                               </button>
                             ))}
                           </div>
@@ -1608,7 +1639,9 @@ export function MobilePreview({
                                   className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              {(layoutPrefs.showPosterTitles ?? true) && (
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -1759,13 +1792,17 @@ export function MobilePreview({
                                 className="w-full h-full"
                               />
                             </div>
-                            <p className="text-[11px] font-medium truncate">{item.name}</p>
-                            <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
-                              {item.type === 'series' ? 'Series' : 'Movie'}
-                              {extractYear(item.releaseInfo, item.year)
-                                ? ` · ${extractYear(item.releaseInfo, item.year)}`
-                                : ''}
-                            </p>
+                            {(layoutPrefs.showPosterTitles ?? true) && (
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            )}
+                            {(layoutPrefs.showPosterYear ?? true) && (
+                              <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
+                                {item.type === 'series' ? 'Series' : 'Movie'}
+                                {extractYear(item.releaseInfo, item.year)
+                                  ? ` · ${extractYear(item.releaseInfo, item.year)}`
+                                  : ''}
+                              </p>
+                            )}
                           </button>
                         ))}
                       </div>
@@ -1867,15 +1904,19 @@ export function MobilePreview({
                                 className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                               />
                             </div>
-                            <p className="text-[11px] font-medium truncate">{item.name}</p>
-                            <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
-                              {[
-                                extractYear(item.releaseInfo, item.year),
-                                item.imdbRating ? String(item.imdbRating) : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
+                            {(layoutPrefs.showPosterTitles ?? true) && (
+                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                            )}
+                            {(layoutPrefs.showPosterYear ?? true) && (
+                              <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
+                                {[
+                                  extractYear(item.releaseInfo, item.year),
+                                  item.imdbRating ? String(item.imdbRating) : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            )}
                           </button>
                         ))}
                       </div>
@@ -1997,7 +2038,9 @@ export function MobilePreview({
                                   className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              {(layoutPrefs.showPosterTitles ?? true) && (
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              )}
                             </button>
                             <button
                               onClick={() => toggleItemInCollection(activeCollection.id, item)}
@@ -2035,7 +2078,9 @@ export function MobilePreview({
                                     <Plus className="h-4 w-4 text-white" />
                                   </div>
                                 </div>
-                                <p className="text-[10px] truncate">{li.name}</p>
+                                {(layoutPrefs.showPosterTitles ?? true) && (
+                                  <p className="text-[10px] truncate">{li.name}</p>
+                                )}
                               </button>
                             ))}
                         </div>
@@ -2378,11 +2423,15 @@ export function MobilePreview({
                                   className="w-full h-full group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               </div>
-                              <p className="text-[11px] font-medium truncate">{item.name}</p>
-                              <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
-                                {item.type === 'series' ? 'Series' : 'Movie'}
-                                {item.year ? ` · ${item.year}` : ''}
-                              </p>
+                              {(layoutPrefs.showPosterTitles ?? true) && (
+                                <p className="text-[11px] font-medium truncate">{item.name}</p>
+                              )}
+                              {(layoutPrefs.showPosterYear ?? true) && (
+                                <p className="text-[10px] text-[var(--yt-muted)] truncate tabular-nums">
+                                  {item.type === 'series' ? 'Series' : 'Movie'}
+                                  {item.year ? ` · ${item.year}` : ''}
+                                </p>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -2455,6 +2504,31 @@ export function MobilePreview({
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    <div className="space-y-2 pt-0.5 text-xs">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Show poster titles</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.showPosterTitles ?? true}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, showPosterTitles: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span>Show poster year</span>
+                        <input
+                          type="checkbox"
+                          checked={layoutPrefs.showPosterYear ?? true}
+                          onChange={(e) =>
+                            setLayoutPrefs((p) => ({ ...p, showPosterYear: e.target.checked }))
+                          }
+                          className="accent-[var(--yt-accent)] h-4 w-4"
+                        />
+                      </label>
                     </div>
                   </div>
 

@@ -185,6 +185,8 @@ export interface NuvioLayoutPrefs {
   doubleTapSeekSec: 5 | 10 | 15 | 30;
   autoExternalOnError: boolean;
   wifiOnlyDownloads?: boolean;
+  showPosterTitles?: boolean;
+  showPosterYear?: boolean;
 }
 
 export interface PatchConfig {
