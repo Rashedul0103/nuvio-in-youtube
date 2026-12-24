@@ -37,6 +37,8 @@ public final class AddonStore {
     private volatile boolean initializedAsync = false;
 
     private final SharedPreferences prefs;
+    private List<String> cachedUrls;
+    private Set<String> cachedDisabled;
 
     private AddonStore(Context context) {
         this.prefs = context.getApplicationContext()
@@ -59,8 +61,12 @@ public final class AddonStore {
     }
 
     public synchronized List<String> getManifestUrls() {
+        if (cachedUrls != null) return new ArrayList<>(cachedUrls);
         String raw = prefs.getString(KEY_PAYLOAD, null);
-        if (raw == null || raw.isEmpty()) return new ArrayList<>();
+        if (raw == null || raw.isEmpty()) {
+            cachedUrls = new ArrayList<>();
+            return new ArrayList<>();
+        }
         try {
             String json = ENCRYPT_ENABLED ? decrypt(raw) : raw;
             JSONArray arr = new JSONArray(json);
@@ -69,7 +75,8 @@ public final class AddonStore {
                 String url = arr.optString(i, "");
                 if (!url.isEmpty()) list.add(url);
             }
-            return list;
+            cachedUrls = list;
+            return new ArrayList<>(list);
         } catch (Throwable t) {
             return Collections.emptyList();
         }
@@ -93,17 +100,24 @@ public final class AddonStore {
         setEnabled(manifestUrl, true);
     }
 
+    private Set<String> getDisabledSetInternal() {
+        if (cachedDisabled == null) {
+            cachedDisabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED, Collections.emptySet()));
+        }
+        return cachedDisabled;
+    }
+
     public synchronized boolean isEnabled(String manifestUrl) {
         if (manifestUrl == null) return false;
-        Set<String> disabled = prefs.getStringSet(KEY_DISABLED, Collections.emptySet());
-        return !disabled.contains(manifestUrl);
+        return !getDisabledSetInternal().contains(manifestUrl);
     }
 
     public synchronized void setEnabled(String manifestUrl, boolean enabled) {
         if (manifestUrl == null) return;
-        Set<String> disabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED, Collections.emptySet()));
+        Set<String> disabled = new HashSet<>(getDisabledSetInternal());
         if (enabled) disabled.remove(manifestUrl);
         else disabled.add(manifestUrl);
+        cachedDisabled = disabled;
         prefs.edit().putStringSet(KEY_DISABLED, disabled).apply();
     }
 
@@ -130,6 +144,7 @@ public final class AddonStore {
     }
 
     private void save(List<String> urls) {
+        cachedUrls = new ArrayList<>(urls);
         try {
             JSONArray arr = new JSONArray();
             for (String u : urls) arr.put(u);

@@ -562,32 +562,164 @@ public final class StremioExtension {
     }
 
     public static void syncHostTheme(Context context) {
-        try {
-            if (context == null) return;
-            lastHostContext = new WeakReference<>(context.getApplicationContext());
-            int nightMask = context.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK;
-            boolean isDark = (nightMask == Configuration.UI_MODE_NIGHT_YES);
+        resolveAndSaveHostDarkMode(context);
+    }
 
-            // YouTube supports in-app Dark Mode independent of the Android system theme.
-            // Sample the actual Activity window/root ColorDrawable luminance when available.
+    private static boolean resolveAndSaveHostDarkMode(Context context) {
+        boolean isDark = true;
+        try {
+            if (context == null) return true;
+            lastHostContext = new WeakReference<>(context.getApplicationContext());
+            Boolean detected = null;
+
             if (context instanceof Activity activity && activity.getWindow() != null) {
-                Integer bg = extractSolidBg(activity.getWindow().getDecorView());
-                if (bg == null) {
-                    View content = activity.findViewById(android.R.id.content);
-                    if (content != null) bg = extractSolidBg(content);
-                    if (bg == null && content instanceof ViewGroup vg && vg.getChildCount() > 0) {
-                        bg = extractSolidBg(vg.getChildAt(0));
+                Window window = activity.getWindow();
+                View decor = window.getDecorView();
+
+                // 1. Most reliable on Android 11+ (API 30+): YouTube sets APPEARANCE_LIGHT_STATUS_BARS
+                //    ONLY in Light mode and clears it in Dark mode, independent of the phone theme.
+                if (Build.VERSION.SDK_INT >= 30 && decor != null) {
+                    try {
+                        android.view.WindowInsetsController ctrl = decor.getWindowInsetsController();
+                        if (ctrl != null) {
+                            int app = ctrl.getSystemBarsAppearance();
+                            if ((app & android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0) {
+                                detected = false;
+                            } else {
+                                // Only trust "not light" when the window is dark-tinted or system bar isn't white
+                                int sb = window.getStatusBarColor();
+                                int nb = window.getNavigationBarColor();
+                                if ((android.graphics.Color.alpha(sb) > 200 && HostUiBridge.isColorDark(sb))
+                                    || (android.graphics.Color.alpha(nb) > 200 && HostUiBridge.isColorDark(nb))) {
+                                    detected = true;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+
+                // 2. Check legacy light status bar flag (reliable on API 23-29 and some OEM skins)
+                if (detected == null && decor != null) {
+                    int flags = decor.getSystemUiVisibility();
+                    if ((flags & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0) {
+                        detected = false;
                     }
                 }
-                if (bg != null) {
-                    isDark = HostUiBridge.isColorDark(bg);
+
+                // 3. Check opaque status/navigation bar color set by YouTube's active theme
+                if (detected == null) {
+                    int sb = window.getStatusBarColor();
+                    if (android.graphics.Color.alpha(sb) > 200 && sb != 0) {
+                        detected = HostUiBridge.isColorDark(sb);
+                    }
+                }
+                if (detected == null) {
+                    int nb = window.getNavigationBarColor();
+                    if (android.graphics.Color.alpha(nb) > 200 && nb != 0) {
+                        detected = HostUiBridge.isColorDark(nb);
+                    }
+                }
+
+                // 4. Sample YouTube's real visible toolbar / app bar / bottom bar (NOT bare DecorView white)
+                if (detected == null) {
+                    Integer chromeBg = findVisibleChromeBackground(activity);
+                    if (chromeBg != null) {
+                        detected = HostUiBridge.isColorDark(chromeBg);
+                    }
                 }
             }
 
+            // 5. Check YouTube's own SharedPreferences appearance keys if present
+            if (detected == null) {
+                detected = readYouTubeThemePref(context);
+            }
+
+            // 6. Final fallback: Android system night mode (default dark if undetermined)
+            if (detected == null) {
+                int nightMask = context.getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK;
+                detected = (nightMask != Configuration.UI_MODE_NIGHT_NO);
+            }
+
+            isDark = detected;
             SharedPreferences prefs = context.getSharedPreferences(PREF_HOST, Context.MODE_PRIVATE);
             prefs.edit().putBoolean(KEY_DARK_MODE, isDark).apply();
         } catch (Throwable ignored) {}
+        return isDark;
+    }
+
+    private static Integer findVisibleChromeBackground(Activity activity) {
+        try {
+            View content = activity.findViewById(android.R.id.content);
+            if (!(content instanceof ViewGroup root)) return null;
+            String pkg = activity.getPackageName();
+            String[] chromeIds = {
+                "toolbar", "app_bar_layout", "appbar_layout", "pivot_bar", "toolbar_container"
+            };
+            for (String name : chromeIds) {
+                int id = activity.getResources().getIdentifier(name, "id", pkg);
+                if (id == 0) continue;
+                View v = root.findViewById(id);
+                if (v != null && isActuallyVisible(v)) {
+                    Integer bg = extractSolidBg(v);
+                    if (bg != null) return bg;
+                }
+            }
+            // Walk a shallow breadth of visible full-width containers under content
+            return findDeepOpaqueBg(root, 0, Math.round(activity.getResources().getDisplayMetrics().widthPixels * 0.85f));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Integer findDeepOpaqueBg(View view, int depth, int minWidth) {
+        if (view == null || depth > 4 || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return null;
+        Integer found = null;
+        if (view.getWidth() >= minWidth && depth >= 1) {
+            Integer bg = extractSolidBg(view);
+            if (bg != null) found = bg;
+        }
+        if (view instanceof ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                Integer child = findDeepOpaqueBg(vg.getChildAt(i), depth + 1, minWidth);
+                if (child != null) return child;
+            }
+        }
+        return found;
+    }
+
+    private static Boolean readYouTubeThemePref(Context context) {
+        String[] prefFiles = {"youtube", context.getPackageName() + "_preferences"};
+        String[] boolKeys = {"app_theme_appearance_dark", "dark_theme", "app_theme_dark", "enable_dark_theme"};
+        for (String file : prefFiles) {
+            try {
+                SharedPreferences sp = context.getSharedPreferences(file, Context.MODE_PRIVATE);
+                for (String key : boolKeys) {
+                    if (sp.contains(key)) {
+                        try {
+                            return sp.getBoolean(key, true);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (sp.contains("app_theme_appearance")) {
+                    try {
+                        int v = sp.getInt("app_theme_appearance", -1);
+                        if (v == 1) return false;
+                        if (v == 2) return true;
+                    } catch (Throwable ignored) {
+                        try {
+                            String s = sp.getString("app_theme_appearance", "");
+                            if (s != null) {
+                                String l = s.toLowerCase(java.util.Locale.US);
+                                if (l.contains("dark")) return true;
+                                if (l.contains("light")) return false;
+                            }
+                        } catch (Throwable ignored2) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
     }
 
     private static Integer extractSolidBg(View view) {
@@ -606,7 +738,7 @@ public final class StremioExtension {
             if (prefs.contains(KEY_DARK_MODE)) {
                 return prefs.getBoolean(KEY_DARK_MODE, true);
             }
-            return HostUiBridge.isDarkMode(context);
+            return true;
         } catch (Throwable t) {
             return true;
         }
@@ -619,7 +751,11 @@ public final class StremioExtension {
             if (now - lastOpenElapsedMs < OPEN_DEBOUNCE_MS) return;
             lastOpenElapsedMs = now;
 
+            // Sample YouTube's live theme right as the user taps the logo
+            boolean hostDark = resolveAndSaveHostDarkMode(context);
+
             Intent intent = new Intent(context, StremioActivity.class);
+            intent.putExtra("host_dark_mode", hostDark);
             if (!(context instanceof Activity)) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }

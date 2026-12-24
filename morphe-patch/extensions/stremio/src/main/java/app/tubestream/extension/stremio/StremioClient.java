@@ -28,8 +28,8 @@ import java.util.List;
  * Manifest URLs and private headers/tokens are never logged.
  */
 public final class StremioClient {
-    private static final int CONNECT_TIMEOUT_MS = 4500;
-    private static final int READ_TIMEOUT_MS = 8000;
+    private static final int CONNECT_TIMEOUT_MS = 3500;
+    private static final int READ_TIMEOUT_MS = 6000;
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
@@ -227,6 +227,81 @@ public final class StremioClient {
         } catch (Throwable t) {
             return Result.fail("Details request failed.");
         }
+    }
+
+    /** Optional Nuvio/addon collections endpoint (/collections.json). */
+    public Result<JSONObject> fetchCollections(String baseUrl) {
+        try {
+            return getJsonCached(buildResourceUrl(baseUrl, "/collections.json"), TTL_MANIFEST_MS);
+        } catch (Throwable t) {
+            return Result.fail("Collections request failed.");
+        }
+    }
+
+    /** Fetches an arbitrary HTTP/HTTPS JSON URL (object or array wrapped into {collections:[...]}). */
+    public Result<String> fetchRawJsonUrl(String url) {
+        if (url == null) return Result.fail("Invalid URL.");
+        String trimmed = url.trim();
+        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+            return Result.fail("URL must start with https:// or http://");
+        }
+        String current = trimmed;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HttpURLConnection conn = null;
+            boolean reusable = false;
+            try {
+                URL parsed = new URL(current);
+                if (!isSafeRedirectTarget(parsed)) {
+                    return Result.fail("Blocked private or reserved network address.");
+                }
+                conn = (HttpURLConnection) parsed.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) return Result.fail("Invalid redirect.");
+                    URL redirected = new URL(parsed, loc);
+                    if ("https".equalsIgnoreCase(parsed.getProtocol())
+                        && "http".equalsIgnoreCase(redirected.getProtocol())) {
+                        return Result.fail("Blocked HTTPS-to-HTTP redirect.");
+                    }
+                    if (!isSafeRedirectTarget(redirected)) {
+                        return Result.fail("Blocked redirect to a private or reserved network address.");
+                    }
+                    current = redirected.toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) return Result.fail("HTTP " + code);
+                StringBuilder body = new StringBuilder(16384);
+                try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8), 16384
+                )) {
+                    char[] buf = new char[8192];
+                    int n;
+                    int total = 0;
+                    int maxChars = 4 * 1024 * 1024;
+                    while ((n = reader.read(buf)) != -1) {
+                        total += n;
+                        if (total > maxChars) return Result.fail("Response exceeded 4 MB limit.");
+                        body.append(buf, 0, n);
+                    }
+                }
+                reusable = true;
+                return Result.ok(body.toString());
+            } catch (SocketTimeoutException e) {
+                return Result.fail("Request timed out.");
+            } catch (Throwable t) {
+                return Result.fail("Could not fetch collections URL.");
+            } finally {
+                if (conn != null && !reusable) conn.disconnect();
+            }
+        }
+        return Result.fail("Too many redirects.");
     }
 
     public Result<StreamBatch> fetchHttpStreams(String baseUrl, String addonName, String type, String videoId) {

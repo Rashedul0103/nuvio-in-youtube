@@ -23,6 +23,7 @@ public final class LibraryStore {
     private static final String KEY_COLLECTIONS = "collections_json";
     private static final String KEY_WATCHED = "watched_episodes";
     private static final String KEY_PROGRESS = "continue_watching_json";
+    private static final String KEY_IMPORTED_COLLECTIONS = "imported_addon_collections_json";
 
     public static final class SavedItem {
         public String id;
@@ -42,6 +43,33 @@ public final class LibraryStore {
         public long createdAt;
     }
 
+    public static final class CatalogSourceRef {
+        public String addonId;
+        public String addonUrl;
+        public String catalogId;
+        public String type;
+        public String label;
+    }
+
+    public static final class AddonCollectionFolder {
+        public String id;
+        public String title;
+        public boolean hideTitle;
+        public String tileShape; // "LANDSCAPE", "POSTER", "SQUARE"
+        public String coverImageUrl;
+        public String addonManifestUrl;
+        public String description;
+        public List<CatalogSourceRef> sources = new ArrayList<>();
+    }
+
+    public static final class AddonCollectionGroup {
+        public String id;
+        public String title;
+        public String source; // "imported" | "addon"
+        public String addonManifestUrl;
+        public List<AddonCollectionFolder> folders = new ArrayList<>();
+    }
+
     public static final class ProgressItem {
         public String metaId;
         public String videoId;
@@ -58,6 +86,7 @@ public final class LibraryStore {
     private Map<String, SavedItem> cachedSaved;
     private Map<String, ProgressItem> cachedProgress;
     private List<CollectionItem> cachedCollections;
+    private List<AddonCollectionGroup> cachedImportedCollections;
     private Set<String> cachedWatched;
     private List<String> cachedRecentSearches;
     private Set<String> cachedHiddenCatalogs;
@@ -627,5 +656,208 @@ public final class LibraryStore {
             }
             prefs.edit().putString(KEY_COLLECTIONS, arr.toString()).apply();
         } catch (Throwable ignored) {}
+    }
+
+    // ==================== NUVIO / XPERIENCE ADDON COLLECTIONS ====================
+    public synchronized List<AddonCollectionGroup> getImportedCollectionGroups() {
+        if (cachedImportedCollections != null) return cachedImportedCollections;
+        List<AddonCollectionGroup> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(KEY_IMPORTED_COLLECTIONS, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject go = arr.optJSONObject(i);
+                if (go == null) continue;
+                AddonCollectionGroup g = new AddonCollectionGroup();
+                g.id = go.optString("id", "grp_" + i);
+                g.title = go.optString("title", "Collections");
+                g.source = go.optString("source", "imported");
+                g.addonManifestUrl = go.optString("addonManifestUrl", "");
+                JSONArray fa = go.optJSONArray("folders");
+                if (fa != null) {
+                    for (int j = 0; j < fa.length(); j++) {
+                        AddonCollectionFolder f = parseCollectionFolder(fa.optJSONObject(j), g.addonManifestUrl);
+                        if (f != null) g.folders.add(f);
+                    }
+                }
+                if (!g.folders.isEmpty()) out.add(g);
+            }
+        } catch (Throwable ignored) {}
+        cachedImportedCollections = out;
+        return out;
+    }
+
+    public synchronized void addImportedCollectionGroups(List<AddonCollectionGroup> groups) {
+        if (groups == null || groups.isEmpty()) return;
+        List<AddonCollectionGroup> existing = new ArrayList<>(getImportedCollectionGroups());
+        for (AddonCollectionGroup g : groups) {
+            if (g == null || g.folders.isEmpty()) continue;
+            existing.removeIf(e -> e.id != null && e.id.equals(g.id));
+            existing.add(g);
+        }
+        saveImportedCollectionGroups(existing);
+    }
+
+    public synchronized void removeImportedCollectionGroup(String groupId) {
+        if (groupId == null) return;
+        List<AddonCollectionGroup> existing = new ArrayList<>(getImportedCollectionGroups());
+        existing.removeIf(e -> groupId.equals(e.id));
+        saveImportedCollectionGroups(existing);
+    }
+
+    private void saveImportedCollectionGroups(List<AddonCollectionGroup> list) {
+        cachedImportedCollections = list;
+        try {
+            JSONArray arr = new JSONArray();
+            for (AddonCollectionGroup g : list) {
+                JSONObject go = new JSONObject();
+                go.put("id", g.id);
+                go.put("title", g.title);
+                go.put("source", g.source != null ? g.source : "imported");
+                go.put("addonManifestUrl", g.addonManifestUrl != null ? g.addonManifestUrl : "");
+                JSONArray fa = new JSONArray();
+                for (AddonCollectionFolder f : g.folders) {
+                    JSONObject fo = new JSONObject();
+                    fo.put("id", f.id);
+                    fo.put("title", f.title);
+                    fo.put("hideTitle", f.hideTitle);
+                    fo.put("tileShape", f.tileShape != null ? f.tileShape : "LANDSCAPE");
+                    fo.put("coverImageUrl", f.coverImageUrl != null ? f.coverImageUrl : "");
+                    fo.put("addonManifestUrl", f.addonManifestUrl != null ? f.addonManifestUrl : "");
+                    fo.put("description", f.description != null ? f.description : "");
+                    JSONArray sa = new JSONArray();
+                    for (CatalogSourceRef s : f.sources) {
+                        JSONObject so = new JSONObject();
+                        so.put("addonId", s.addonId != null ? s.addonId : "");
+                        so.put("addonUrl", s.addonUrl != null ? s.addonUrl : "");
+                        so.put("catalogId", s.catalogId != null ? s.catalogId : "");
+                        so.put("type", s.type != null ? s.type : "movie");
+                        so.put("label", s.label != null ? s.label : "");
+                        sa.put(so);
+                    }
+                    fo.put("catalogSources", sa);
+                    fa.put(fo);
+                }
+                go.put("folders", fa);
+                arr.put(go);
+            }
+            prefs.edit().putString(KEY_IMPORTED_COLLECTIONS, arr.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Parses Nuvio / Xperience collection JSON in all common layouts:
+     *   1) Top-level array of folders: [ { id, title, coverImageUrl, catalogSources: [...] } ]
+     *   2) Object with "collections": [ { title, folders: [...] } ] OR flat folder objects
+     *   3) Object with "folders": [ ... ]
+     */
+    public static List<AddonCollectionGroup> parseNuvioCollectionsJson(
+        String rawJson, String fallbackTitle, String fallbackAddonUrl, String sourceTag
+    ) {
+        List<AddonCollectionGroup> groups = new ArrayList<>();
+        if (rawJson == null || rawJson.trim().isEmpty()) return groups;
+        String trimmed = rawJson.trim();
+        try {
+            if (trimmed.startsWith("[")) {
+                JSONArray arr = new JSONArray(trimmed);
+                AddonCollectionGroup g = parseGroupOrFoldersArray(arr, fallbackTitle, fallbackAddonUrl, sourceTag);
+                if (g != null && !g.folders.isEmpty()) groups.add(g);
+                return groups;
+            }
+            JSONObject obj = new JSONObject(trimmed);
+            JSONArray cols = obj.optJSONArray("collections");
+            if (cols != null && cols.length() > 0) {
+                // Could be groups containing "folders", or direct folder objects
+                boolean hasNestedFolders = false;
+                for (int i = 0; i < cols.length(); i++) {
+                    JSONObject item = cols.optJSONObject(i);
+                    if (item != null && item.has("folders")) { hasNestedFolders = true; break; }
+                }
+                if (hasNestedFolders) {
+                    for (int i = 0; i < cols.length(); i++) {
+                        JSONObject go = cols.optJSONObject(i);
+                        if (go == null) continue;
+                        JSONArray fa = go.optJSONArray("folders");
+                        if (fa == null || fa.length() == 0) continue;
+                        String gTitle = go.optString("title", go.optString("name", fallbackTitle));
+                        AddonCollectionGroup g = new AddonCollectionGroup();
+                        g.id = go.optString("id", "col_" + Math.abs((gTitle + "|" + i).hashCode()));
+                        g.title = gTitle;
+                        g.source = sourceTag;
+                        g.addonManifestUrl = fallbackAddonUrl != null ? fallbackAddonUrl : "";
+                        for (int j = 0; j < fa.length(); j++) {
+                            AddonCollectionFolder f = parseCollectionFolder(fa.optJSONObject(j), g.addonManifestUrl);
+                            if (f != null) g.folders.add(f);
+                        }
+                        if (!g.folders.isEmpty()) groups.add(g);
+                    }
+                } else {
+                    AddonCollectionGroup g = parseGroupOrFoldersArray(cols, fallbackTitle, fallbackAddonUrl, sourceTag);
+                    if (g != null && !g.folders.isEmpty()) groups.add(g);
+                }
+                return groups;
+            }
+            JSONArray folders = obj.optJSONArray("folders");
+            if (folders != null && folders.length() > 0) {
+                String gTitle = obj.optString("title", obj.optString("name", fallbackTitle));
+                AddonCollectionGroup g = parseGroupOrFoldersArray(folders, gTitle, fallbackAddonUrl, sourceTag);
+                if (g != null && !g.folders.isEmpty()) groups.add(g);
+            }
+        } catch (Throwable ignored) {}
+        return groups;
+    }
+
+    private static AddonCollectionGroup parseGroupOrFoldersArray(
+        JSONArray arr, String title, String fallbackAddonUrl, String sourceTag
+    ) {
+        AddonCollectionGroup g = new AddonCollectionGroup();
+        String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Collections";
+        g.title = safeTitle;
+        g.id = sourceTag + "_" + Math.abs((safeTitle + "|" + (fallbackAddonUrl != null ? fallbackAddonUrl : "")).hashCode());
+        g.source = sourceTag;
+        g.addonManifestUrl = fallbackAddonUrl != null ? fallbackAddonUrl : "";
+        for (int i = 0; i < arr.length(); i++) {
+            AddonCollectionFolder f = parseCollectionFolder(arr.optJSONObject(i), g.addonManifestUrl);
+            if (f != null) g.folders.add(f);
+        }
+        return g;
+    }
+
+    public static AddonCollectionFolder parseCollectionFolder(JSONObject fo, String fallbackAddonUrl) {
+        if (fo == null) return null;
+        String title = fo.optString("title", fo.optString("name", "")).trim();
+        String id = fo.optString("id", "").trim();
+        if (title.isEmpty() && id.isEmpty()) return null;
+
+        AddonCollectionFolder f = new AddonCollectionFolder();
+        f.id = !id.isEmpty() ? id : "fld_" + Math.abs(title.hashCode());
+        f.title = !title.isEmpty() ? title : id;
+        f.hideTitle = fo.optBoolean("hideTitle", false);
+        f.tileShape = fo.optString("tileShape", fo.optString("posterShape", "LANDSCAPE")).toUpperCase(java.util.Locale.US);
+        f.coverImageUrl = fo.optString("coverImageUrl",
+            fo.optString("cover", fo.optString("poster", fo.optString("background", fo.optString("image", "")))));
+        f.description = fo.optString("description", "");
+        f.addonManifestUrl = fo.optString("addonManifestUrl", fallbackAddonUrl != null ? fallbackAddonUrl : "");
+
+        JSONArray srcArr = fo.optJSONArray("catalogSources");
+        if (srcArr == null) srcArr = fo.optJSONArray("sources");
+        if (srcArr == null) srcArr = fo.optJSONArray("catalogs");
+        if (srcArr != null) {
+            for (int i = 0; i < srcArr.length(); i++) {
+                JSONObject so = srcArr.optJSONObject(i);
+                if (so == null) continue;
+                String catId = so.optString("catalogId", so.optString("id", "")).trim();
+                if (catId.isEmpty()) continue;
+                CatalogSourceRef ref = new CatalogSourceRef();
+                ref.addonId = so.optString("addonId", "").trim();
+                ref.addonUrl = so.optString("addonUrl", so.optString("manifestUrl", so.optString("url", ""))).trim();
+                ref.catalogId = catId;
+                ref.type = so.optString("type", "movie").trim();
+                ref.label = so.optString("label", so.optString("name", "")).trim();
+                if (ref.type.isEmpty()) ref.type = "movie";
+                f.sources.add(ref);
+            }
+        }
+        if (f.sources.isEmpty()) return null;
+        return f;
     }
 }

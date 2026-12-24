@@ -3,19 +3,23 @@ package app.tubestream.extension.stremio;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.view.View;
-import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -31,24 +36,31 @@ import java.util.concurrent.Executors;
 
 /**
  * Zero-dependency memory LruCache (24 MB) + disk poster cache (50 MB cap, 30-day TTL).
- * Loads only posters on or near the screen, and downloads each one once.
- * Avoids bundling Glide/Coil while keeping posters instant across tab switches and restarts.
+ *
+ * Performance design:
+ *  - ZERO per-view OnPreDrawListener spam: off-screen posters sit in a single weak pending list
+ *    checked by one throttled scroll pulse (scheduleVisibilityCheck()).
+ *  - Optional background-thread rounded corners via BitmapShader so scrolling ImageViews never
+ *    need expensive clipToOutline() render-node clip paths every frame.
+ *  - Tighter inSampleSize decoding cuts RAM and decode time on high-res TMDB/RPDB posters.
  */
 public final class PosterLoader {
     private static final int CACHE_KB = 24 * 1024;
-    private static final int TIMEOUT_MS = 7000;
+    private static final int TIMEOUT_MS = 6000;
     private static final long DISK_TTL_MS = 30L * 24L * 60L * 60L * 1000L;
     private static final long DISK_MAX_BYTES = 50L * 1024L * 1024L;
     private static final String DISK_DIR = "tubestream_posters";
 
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private static volatile File cachedDiskDir;
-    // Saved posters never wait behind downloads
     private static final ExecutorService DISK_POOL = Executors.newFixedThreadPool(2);
-    private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(6);
-    private static final Map<String, List<ImageView>> IN_FLIGHT = new HashMap<>();
+    private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(4);
+    private static final Map<String, List<WeakReference<ImageView>>> IN_FLIGHT = new HashMap<>();
+    private static final List<PendingItem> PENDING = new ArrayList<>();
+    private static volatile boolean checkScheduled = false;
     private static int writesSinceTrim = 0;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
     private static final LruCache<String, Bitmap> CACHE = new LruCache<>(CACHE_KB) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
@@ -56,128 +68,144 @@ public final class PosterLoader {
         }
     };
 
+    private static final class PendingItem {
+        final WeakReference<ImageView> targetRef;
+        final String url;
+        final String key;
+        final int reqW;
+        final int cornerRadiusPx;
+
+        PendingItem(ImageView target, String url, String key, int reqW, int cornerRadiusPx) {
+            this.targetRef = new WeakReference<>(target);
+            this.url = url;
+            this.key = key;
+            this.reqW = reqW;
+            this.cornerRadiusPx = cornerRadiusPx;
+        }
+    }
+
+    private static final Runnable CHECK_VISIBLE_RUNNABLE = () -> {
+        checkScheduled = false;
+        runVisibilitySweep();
+    };
+
     private PosterLoader() {}
 
     public static void load(ImageView target, String imageUrl, int maxWidthPx) {
+        load(target, imageUrl, maxWidthPx, 0);
+    }
+
+    public static void load(ImageView target, String imageUrl, int maxWidthPx, int cornerRadiusPx) {
         if (target == null) return;
         if (imageUrl == null || (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://"))) {
             target.setTag(null);
             target.setImageDrawable(null);
             return;
         }
-        final int reqW = Math.max(160, maxWidthPx);
-        final String key = imageUrl + "@" + reqW;
+        final int reqW = Math.max(120, maxWidthPx);
+        final int rad = Math.max(0, cornerRadiusPx);
+        final String key = imageUrl + "@" + reqW + "r" + rad;
         target.setTag(key);
+
         Bitmap cached = CACHE.get(key);
         if (cached != null) {
             target.setImageBitmap(cached);
             return;
         }
-        new Waiter(target, imageUrl, key, reqW).start();
+
+        if (target.isAttachedToWindow() && target.isLaidOut() && isNearScreen(target)) {
+            fetch(target, imageUrl, key, reqW, rad);
+            return;
+        }
+
+        synchronized (PENDING) {
+            if (PENDING.size() > 600) {
+                // Prune dead or stale entries if the user browsed many screens
+                Iterator<PendingItem> it = PENDING.iterator();
+                while (it.hasNext()) {
+                    PendingItem p = it.next();
+                    ImageView v = p.targetRef.get();
+                    if (v == null || !p.key.equals(v.getTag())) it.remove();
+                }
+            }
+            PENDING.add(new PendingItem(target, imageUrl, key, reqW, rad));
+        }
+        scheduleVisibilityCheck();
     }
 
-    /** Holds a request back until its view is on screen or about to scroll into it. */
-    private static final class Waiter implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
-        private final ImageView target;
-        private final String url;
-        private final String key;
-        private final int reqW;
-        private long lastCheckMs = 0L;
+    /** Call once from the vertical/horizontal scroll containers (debounced automatically). */
+    public static void scheduleVisibilityCheck() {
+        if (checkScheduled) return;
+        checkScheduled = true;
+        MAIN.postDelayed(CHECK_VISIBLE_RUNNABLE, 90L);
+    }
 
-        Waiter(ImageView target, String url, String key, int reqW) {
-            this.target = target;
-            this.url = url;
-            this.key = key;
-            this.reqW = reqW;
+    /** Clears pending unstarted requests when switching tabs so old off-screen views don't linger. */
+    public static void clearPending() {
+        synchronized (PENDING) {
+            PENDING.clear();
         }
+    }
 
-        void start() {
-            target.addOnAttachStateChangeListener(this);
-            if (target.isAttachedToWindow()) {
-                if (isNearScreen(target)) {
-                    fetch(target, url, key, reqW);
-                    return;
+    private static void runVisibilitySweep() {
+        List<PendingItem> toFetch = new ArrayList<>();
+        synchronized (PENDING) {
+            Iterator<PendingItem> it = PENDING.iterator();
+            while (it.hasNext()) {
+                PendingItem p = it.next();
+                ImageView v = p.targetRef.get();
+                if (v == null || !p.key.equals(v.getTag())) {
+                    it.remove();
+                    continue;
                 }
-                target.getViewTreeObserver().addOnPreDrawListener(this);
+                if (!v.isAttachedToWindow() || !v.isLaidOut()) continue;
+                if (isNearScreen(v)) {
+                    it.remove();
+                    toFetch.add(p);
+                }
             }
         }
-
-        private void stop() {
-            target.removeOnAttachStateChangeListener(this);
-            ViewTreeObserver vto = target.getViewTreeObserver();
-            if (vto.isAlive()) vto.removeOnPreDrawListener(this);
-        }
-
-        @Override
-        public void onViewAttachedToWindow(View v) {
-            if (!key.equals(target.getTag())) {
-                stop();
-                return;
+        for (PendingItem p : toFetch) {
+            ImageView v = p.targetRef.get();
+            if (v != null && p.key.equals(v.getTag())) {
+                fetch(v, p.url, p.key, p.reqW, p.cornerRadiusPx);
             }
-            if (isNearScreen(target)) {
-                stop();
-                fetch(target, url, key, reqW);
-                return;
-            }
-            ViewTreeObserver vto = target.getViewTreeObserver();
-            if (vto.isAlive()) vto.addOnPreDrawListener(this);
-        }
-
-        @Override
-        public void onViewDetachedFromWindow(View v) {
-            ViewTreeObserver vto = target.getViewTreeObserver();
-            if (vto.isAlive()) vto.removeOnPreDrawListener(this);
-        }
-
-        @Override
-        public boolean onPreDraw() {
-            if (!key.equals(target.getTag())) {
-                stop();
-                return true;
-            }
-            long now = SystemClock.uptimeMillis();
-            if (lastCheckMs != 0L && now - lastCheckMs < 64L) return true;
-            lastCheckMs = now;
-            if (isNearScreen(target)) {
-                stop();
-                fetch(target, url, key, reqW);
-            }
-            return true;
         }
     }
 
     private static boolean isNearScreen(View v) {
-        if (!v.isShown() || !v.isLaidOut()) return false;
+        if (!v.isShown()) return false;
         int[] at = new int[2];
         v.getLocationOnScreen(at);
         DisplayMetrics dm = v.getResources().getDisplayMetrics();
-        float marginX = dm.widthPixels * 0.6f;
-        float marginY = dm.heightPixels * 0.6f;
+        float marginX = dm.widthPixels * 0.45f;
+        float marginY = dm.heightPixels * 0.45f;
         return at[0] < dm.widthPixels + marginX && at[0] + v.getWidth() > -marginX
             && at[1] < dm.heightPixels + marginY && at[1] + v.getHeight() > -marginY;
     }
 
-    private static void fetch(ImageView target, String url, String key, int reqW) {
+    private static void fetch(ImageView target, String url, String key, int reqW, int cornerRadiusPx) {
         Bitmap cached = CACHE.get(key);
         if (cached != null) {
             target.setImageBitmap(cached);
             return;
         }
         synchronized (IN_FLIGHT) {
-            List<ImageView> waiting = IN_FLIGHT.get(key);
+            List<WeakReference<ImageView>> waiting = IN_FLIGHT.get(key);
             if (waiting != null) {
-                waiting.add(target);
+                waiting.add(new WeakReference<>(target));
                 return;
             }
             waiting = new ArrayList<>();
-            waiting.add(target);
+            waiting.add(new WeakReference<>(target));
             IN_FLIGHT.put(key, waiting);
         }
         final Context appCtx = target.getContext().getApplicationContext();
         DISK_POOL.execute(() -> {
             Bitmap saved = readFromDisk(appCtx, url, reqW);
             if (saved != null) {
-                deliver(key, saved);
+                Bitmap finalBmp = cornerRadiusPx > 0 ? roundCorners(saved, cornerRadiusPx) : saved;
+                deliver(key, finalBmp);
                 return;
             }
             NET_POOL.execute(() -> {
@@ -185,8 +213,11 @@ public final class PosterLoader {
                 try {
                     byte[] raw = downloadBytes(url);
                     if (raw != null) {
-                        bmp = decodeSampled(raw, reqW);
-                        if (bmp != null) writeToDisk(appCtx, url, raw);
+                        Bitmap decoded = decodeSampled(raw, reqW);
+                        if (decoded != null) {
+                            writeToDisk(appCtx, url, raw);
+                            bmp = cornerRadiusPx > 0 ? roundCorners(decoded, cornerRadiusPx) : decoded;
+                        }
                     }
                 } finally {
                     deliver(key, bmp);
@@ -195,16 +226,37 @@ public final class PosterLoader {
         });
     }
 
+    private static Bitmap roundCorners(Bitmap src, int radiusPx) {
+        if (src == null || radiusPx <= 0) return src;
+        int w = src.getWidth();
+        int h = src.getHeight();
+        if (w <= 0 || h <= 0) return src;
+        try {
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setShader(new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            // Scale radius slightly so it matches view display size evenly
+            float r = Math.min(radiusPx, Math.min(w, h) / 4f);
+            canvas.drawRoundRect(new RectF(0, 0, w, h), r, r, paint);
+            if (out != src) src.recycle();
+            return out;
+        } catch (Throwable ignored) {
+            return src;
+        }
+    }
+
     private static void deliver(String key, Bitmap bmp) {
         if (bmp != null) CACHE.put(key, bmp);
-        final List<ImageView> waiting;
+        final List<WeakReference<ImageView>> waiting;
         synchronized (IN_FLIGHT) {
             waiting = IN_FLIGHT.remove(key);
         }
         if (bmp == null || waiting == null) return;
         MAIN.post(() -> {
-            for (ImageView view : waiting) {
-                if (key.equals(view.getTag())) view.setImageBitmap(bmp);
+            for (WeakReference<ImageView> ref : waiting) {
+                ImageView view = ref.get();
+                if (view != null && key.equals(view.getTag())) view.setImageBitmap(bmp);
             }
         });
     }
@@ -215,7 +267,7 @@ public final class PosterLoader {
             File dir = new File(context.getCacheDir(), DISK_DIR);
             File[] files = dir.listFiles();
             if (files != null) {
-                for (File f : files) { f.delete(); }
+                for (File f : files) f.delete();
             }
         } catch (Throwable ignored) {}
     }
@@ -265,6 +317,14 @@ public final class PosterLoader {
         }
     }
 
+    private static int computeSampleSize(int outWidth, int reqWidth) {
+        int sample = 1;
+        while (outWidth / (sample * 2) >= reqWidth) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
     private static Bitmap readFromDisk(Context ctx, String url, int reqWidth) {
         File f = diskFile(ctx, url);
         if (f == null || !f.exists()) return null;
@@ -278,10 +338,8 @@ public final class PosterLoader {
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(path, bounds);
             if (bounds.outWidth <= 0) return null;
-            int sample = 1;
-            while (bounds.outWidth / sample > reqWidth * 2) sample *= 2;
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
+            opts.inSampleSize = computeSampleSize(bounds.outWidth, reqWidth);
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeFile(path, opts);
         } catch (Throwable t) {
@@ -301,7 +359,6 @@ public final class PosterLoader {
         } catch (Throwable ignored) {
             tmp.delete();
         }
-        // Listing the whole folder after every poster is slow; do it now and then
         synchronized (PosterLoader.class) {
             if (++writesSinceTrim < 25) return;
             writesSinceTrim = 0;
@@ -397,7 +454,7 @@ public final class PosterLoader {
                         out.write(buf, 0, n);
                     }
                 }
-                reusable = true; // fully read: keep the socket for the next poster
+                reusable = true;
                 return out.toByteArray();
             }
             return null;
@@ -413,10 +470,9 @@ public final class PosterLoader {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
-            int sample = 1;
-            while (bounds.outWidth / sample > reqWidth * 2) sample *= 2;
+            if (bounds.outWidth <= 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
+            opts.inSampleSize = computeSampleSize(bounds.outWidth, reqWidth);
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Throwable t) {
