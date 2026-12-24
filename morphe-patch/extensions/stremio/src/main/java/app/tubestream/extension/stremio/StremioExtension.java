@@ -41,8 +41,8 @@ import java.util.WeakHashMap;
  * open Nuvio/Stremio with ZERO visual changes using TWO layered mechanisms:
  *   1. Direct OnClickListener binding on the discovered logo view (+ nested views/small wrapper).
  *   2. A transparent, non-destructive Window.Callback top-left logo tap interceptor that catches
- *      taps even on Litho/Canvas-rendered YouTube 20.x–21.x headers or swapped Morphe branding
- *      views — strictly gated to when the Home/feed top bar is visible (never interferes with
+ *      taps even on Litho/Canvas-rendered headers or swapped Morphe branding views —
+ *      gated to when a top bar is visible (never interferes with
  *      the video player, fullscreen, or Back/Navigate Up buttons).
  *
  * Every public method catches Throwable so YouTube can never crash.
@@ -71,6 +71,11 @@ public final class StremioExtension {
     private static volatile WeakReference<Context> lastHostContext = new WeakReference<>(null);
     private static volatile long lastOpenElapsedMs = 0L;
     private static volatile long lastBindElapsedMs = 0L;
+    private static volatile boolean missedHeaderReported = false;
+
+    private static final String[] HEADER_ID_CANDIDATES = {
+        "toolbar", "app_bar_layout", "appbar_layout", "action_bar", "toolbar_container"
+    };
 
     private StremioExtension() {}
 
@@ -147,30 +152,11 @@ public final class StremioExtension {
     private static void bindTopLeftLogoSafely(ViewGroup root) {
         try {
             if (root == null) return;
-            View slot = findTopLeftLogoView(root);
-            if (slot == null) return;
-
-            // Keep original drawable, text, tint, and sizing 100% untouched — bind click only.
-            bindClickRecursively(slot, root);
-
-            // Also bind a tight immediate parent wrapper if it strictly covers the logo area.
-            if (slot.getParent() instanceof ViewGroup parent && parent != root) {
-                int screenW = root.getResources().getDisplayMetrics().widthPixels;
-                if (parent.getWidth() > 0 && parent.getWidth() < screenW * 0.46f) {
-                    attachOpenListener(parent);
-                }
-            }
+            // Bind only a view found by a logo resource ID. Guessed views (feed thumbnails,
+            // avatars, other patches' buttons) are recycled and must keep their own listeners.
+            View slot = findLogoById(root);
+            if (slot != null) attachOpenListener(slot);
         } catch (Throwable ignored) {}
-    }
-
-    private static void bindClickRecursively(View view, View root) {
-        if (view == null || view.getVisibility() != View.VISIBLE) return;
-        attachOpenListener(view);
-        if (view instanceof ViewGroup vg && view != root) {
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                bindClickRecursively(vg.getChildAt(i), root);
-            }
-        }
     }
 
     private static void attachOpenListener(View v) {
@@ -243,41 +229,30 @@ public final class StremioExtension {
                 return false;
             }
 
-            // 1. Exact screen-space hit against the discovered logo view (YouTube, Premium, or custom logo)
-            View logo = findTopLeftLogoView(root);
-            if (logo != null && isActuallyVisible(logo)) {
+            // 1. A logo found by resource ID: its own rectangle, plus some padding
+            View logo = findLogoById(root);
+            if (logo != null) {
                 Rect rect = new Rect();
                 if (getScreenRect(logo, rect)) {
                     int pad = Math.round(10 * density);
                     rect.inset(-pad, -pad);
-                    if (rect.contains(Math.round(rawX), Math.round(rawY))) {
-                        Log.d(TAG, "Logo tap matched view rect=" + rect);
-                        return true;
-                    }
+                    if (rect.contains(Math.round(rawX), Math.round(rawY))) return true;
                 }
             }
 
-            // 2. Litho/Canvas/custom-branding fallback: confirm the feed top bar is visible
-            //    (via known header descriptions/IDs OR top-right clickable action icons).
+            // 2. Custom, Premium or canvas-drawn headers: the logo area of a visible top bar.
+            //    The bar itself is enough, so hidden or moved buttons do not matter.
+            int bottom = statusBarH + Math.round(64 * density);
+            if (rawY < statusBarH || rawY > bottom || rawX > screenW * 0.40f) return false;
+
             HeaderBounds header = findVisibleHeaderBounds(root, screenW, statusBarH, density);
-            if (header == null) {
-                Log.d(TAG, "Logo tap ignored: header bounds not detected");
-                return false;
+            if (header != null) {
+                return header.searchLeft <= 0 || rawX < header.searchLeft - Math.round(2 * density);
             }
+            if (hasVisibleHeaderBar(root, statusBarH, density)) return true;
 
-            float maxRight = header.searchLeft > 0
-                ? Math.min(header.searchLeft - Math.round(2 * density), screenW * 0.44f)
-                : screenW * 0.40f;
-            float minTop = Math.max(0, Math.min(statusBarH, header.top - Math.round(14 * density)));
-            float maxBottom = Math.min(
-                statusBarH + Math.round(92 * density),
-                Math.max(header.bottom + Math.round(16 * density), statusBarH + Math.round(72 * density))
-            );
-
-            boolean hit = rawX >= 0 && rawX <= maxRight && rawY >= minTop && rawY <= maxBottom;
-            Log.d(TAG, "Logo tap fallback hit=" + hit + " raw=(" + Math.round(rawX) + "," + Math.round(rawY)
-                + ") box=[0.." + Math.round(maxRight) + ", " + Math.round(minTop) + ".." + Math.round(maxBottom) + "]");
-            return hit;
+            reportMissedHeader(activity);
+            return false;
         } catch (Throwable t) {
             Log.d(TAG, "isTopLeftLogoHit error: " + t.getClass().getSimpleName());
             return false;
@@ -369,7 +344,9 @@ public final class StremioExtension {
             CharSequence cd = view.getContentDescription();
             if (cd != null && isActuallyVisible(view)) {
                 String lower = cd.toString().toLowerCase();
-                if (lower.contains("navigate up") || lower.equals("back")
+                String localUp = hostString(view.getContext(), "abc_action_bar_up_description");
+                if ((!localUp.isEmpty() && lower.equals(localUp))
+                    || lower.contains("navigate up") || lower.equals("back")
                     || lower.contains("collapse") || lower.contains("minimize")
                     || (view instanceof ImageView && lower.equals("close"))) {
                     return true;
@@ -387,7 +364,16 @@ public final class StremioExtension {
         return false;
     }
 
-    private static View findTopLeftLogoView(ViewGroup root) {
+    private static String hostString(Context ctx, String name) {
+        try {
+            int id = ctx.getResources().getIdentifier(name, "string", ctx.getPackageName());
+            return id != 0 ? ctx.getString(id).toLowerCase() : "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static View findLogoById(ViewGroup root) {
         Context ctx = root.getContext();
         String pkgName = ctx.getPackageName();
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
@@ -395,68 +381,41 @@ public final class StremioExtension {
         int statusBarH = getStatusBarHeight(ctx);
         int minY = Math.max(0, statusBarH - Math.round(8 * density));
         int maxY = statusBarH + Math.round(92 * density);
-        int maxRight = Math.round(screenW * 0.48f);
+        // Premium and custom header art is much wider than the stock logo
+        int maxRight = Math.round(screenW * 0.70f);
 
-        // 1. Known YouTube / Toolbar / Morphe custom branding resource IDs
         for (String name : LOGO_ID_CANDIDATES) {
             int resId = ctx.getResources().getIdentifier(name, "id", pkgName);
-            if (resId != 0) {
-                View found = root.findViewById(resId);
-                if (found != null && isActuallyVisible(found) && isInsideTopLeftZone(found, maxRight, minY, maxY)) {
-                    return found;
-                }
-            }
-        }
-
-        // 2. ContentDescription match (covers YouTube / Premium / Music variants)
-        View byDesc = findLogoByDescription(root, maxRight, minY, maxY);
-        if (byDesc != null) return byDesc;
-
-        // 3. Universal leftmost ImageView in the top-left header (handles ANY custom Morphe logo)
-        return findLeftmostTopImage(root, maxRight, minY, maxY, Math.round(18 * density), Math.round(14 * density));
-    }
-
-    private static View findLogoByDescription(ViewGroup parent, int maxRight, int minY, int maxY) {
-        for (int i = 0; i < parent.getChildCount(); i++) {
-            View child = parent.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.1f) continue;
-            CharSequence cd = child.getContentDescription();
-            if (cd != null && isActuallyVisible(child) && isInsideTopLeftZone(child, maxRight, minY, maxY)) {
-                String lower = cd.toString().toLowerCase();
-                if (lower.contains("youtube") || lower.contains("premium")
-                    || lower.contains("music") || lower.contains("brand")) {
-                    return child;
-                }
-            }
-            if (child instanceof ViewGroup nested) {
-                View hit = findLogoByDescription(nested, maxRight, minY, maxY);
-                if (hit != null) return hit;
+            if (resId == 0) continue;
+            View found = root.findViewById(resId);
+            if (found != null && isActuallyVisible(found) && isInsideTopLeftZone(found, maxRight, minY, maxY)) {
+                return found;
             }
         }
         return null;
     }
 
-    private static View findLeftmostTopImage(View view, int maxRight, int minY, int maxY, int minW, int minH) {
-        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return null;
-        if (view instanceof ImageView && isActuallyVisible(view) && isInsideTopLeftZone(view, maxRight, minY, maxY)) {
-            Rect r = new Rect();
-            if (getScreenRect(view, r) && r.width() >= minW && r.height() >= minH && r.left < maxRight / 2) {
-                CharSequence cd = view.getContentDescription();
-                String lower = cd != null ? cd.toString().toLowerCase() : "";
-                if (!lower.contains("navigate up") && !lower.contains("back")
-                    && !lower.contains("close") && !lower.contains("search")
-                    && !lower.contains("collapse") && !lower.contains("minimize")) {
-                    return view;
-                }
+    private static boolean hasVisibleHeaderBar(ViewGroup root, int statusBarH, float density) {
+        Context ctx = root.getContext();
+        Rect r = new Rect();
+        for (String name : HEADER_ID_CANDIDATES) {
+            int resId = ctx.getResources().getIdentifier(name, "id", ctx.getPackageName());
+            if (resId == 0) continue;
+            View bar = root.findViewById(resId);
+            if (bar != null && isActuallyVisible(bar) && getScreenRect(bar, r)
+                && r.bottom > statusBarH && r.top <= statusBarH + Math.round(16 * density)) {
+                return true;
             }
         }
-        if (view instanceof ViewGroup vg) {
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                View found = findLeftmostTopImage(vg.getChildAt(i), maxRight, minY, maxY, minW, minH);
-                if (found != null) return found;
-            }
-        }
-        return null;
+        return false;
+    }
+
+    /** Tells the user once per launch why a tap in the logo area did nothing. */
+    private static void reportMissedHeader(Activity activity) {
+        Log.d(TAG, "Logo tap ignored: top bar not detected");
+        if (missedHeaderReported) return;
+        missedHeaderReported = true;
+        Toast.makeText(activity, "Stremio: could not detect YouTube's top bar.", Toast.LENGTH_LONG).show();
     }
 
     private static boolean isInsideTopLeftZone(View view, int maxRight, int minY, int maxY) {
