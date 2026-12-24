@@ -42,6 +42,7 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -120,7 +121,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private String[] episodeLabels;
     private String streamAddon;
     private String streamQuality;
-    private String currentSubUrl;
+    private volatile String currentSubUrl;
+    private volatile Map<String, String> streamHeaders = Collections.emptyMap();
+    private boolean inForeground = true;
     private String currentSubLang;
     private boolean pendingAddonSub = false;
     private boolean launchingNext = false;
@@ -397,7 +400,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
         try {
             ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory));
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(new ResolvingDataSource.Factory(httpFactory,
+                    // The stream's private headers must not reach the subtitle host
+                    spec -> spec.uri.toString().equals(currentSubUrl)
+                        ? spec : spec.withAdditionalHeaders(streamHeaders))));
             int bufferMode = libraryStore.getBufferMode();
             if (bufferMode != 1) {
                 DefaultLoadControl.Builder load = new DefaultLoadControl.Builder();
@@ -906,7 +912,17 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 }
             } catch (Throwable ignored) {}
         }
-        httpFactory.setDefaultRequestProperties(headers);
+        // A User-Agent set on the factory would override one sent as a plain header
+        String userAgent = "TubeStream-Player/1.0";
+        for (Iterator<Map.Entry<String, String>> it = headers.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, String> header = it.next();
+            if ("user-agent".equalsIgnoreCase(header.getKey())) {
+                userAgent = header.getValue();
+                it.remove();
+            }
+        }
+        httpFactory.setUserAgent(userAgent);
+        streamHeaders = headers;
     }
 
     private void rebuildOverlayBar() {
@@ -992,7 +1008,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             .build());
         player.setMediaItem(builder.build(), startMs > 5000L ? startMs : C.TIME_UNSET);
         player.prepare();
-        player.play();
+        player.setPlayWhenReady(inForeground);
     }
 
     private void applyTrackPreferences() {
@@ -1251,6 +1267,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         List<Choice> menu = new ArrayList<>();
         menu.add(new Choice("Appearance", this::openSubtitleStyleMenu));
         menu.add(new Choice(mark(off, "Off"), () -> {
+            currentSubUrl = null;
+            pendingAddonSub = false;
             libraryStore.setSubLang("off");
             applyTrackPreferences();
             subtitleText.setVisibility(View.GONE);
@@ -1268,6 +1286,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                     + (f.label != null ? " · " + f.label : "");
                 final int index = i;
                 menu.add(new Choice(mark(!off && g.isTrackSelected(i), label), () -> {
+                    currentSubUrl = null;
+                    pendingAddonSub = false;
                     libraryStore.setSubLang(f.language != null ? f.language : "");
                     applyTrackPreferences();
                     selectTrack(g, index);
@@ -1435,8 +1455,15 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        inForeground = true;
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        inForeground = false;
         saveCurrentPosition();
         if (player != null) player.pause();
     }

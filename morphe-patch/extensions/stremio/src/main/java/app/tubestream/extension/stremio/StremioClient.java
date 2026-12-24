@@ -36,6 +36,12 @@ public final class StremioClient {
     private static final int MAX_REDIRECTS = 5;
 
     private File cacheDir;
+    private volatile long expireBeforeMs = 0L;
+
+    /** Makes the next requests go to the network; saved copies remain the offline fallback. */
+    public void expireCached() {
+        expireBeforeMs = System.currentTimeMillis();
+    }
 
     public StremioClient() {}
 
@@ -311,7 +317,8 @@ public final class StremioClient {
 
     private Result<JSONObject> getJsonCached(String url, long ttlMs) {
         File f = cacheFile(url);
-        if (f != null && f.exists() && (System.currentTimeMillis() - f.lastModified()) < ttlMs) {
+        if (f != null && f.exists() && f.lastModified() >= expireBeforeMs
+            && (System.currentTimeMillis() - f.lastModified()) < ttlMs) {
             JSONObject cached = readCacheFile(f);
             if (cached != null) return Result.ok(cached);
         }

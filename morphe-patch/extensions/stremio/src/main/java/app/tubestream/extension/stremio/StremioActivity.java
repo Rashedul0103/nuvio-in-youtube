@@ -78,7 +78,12 @@ public final class StremioActivity extends Activity {
     private int dividerColor;
     private int accentColor;
 
-    private final List<LoadedAddon> addons = new ArrayList<>();
+    private final List<LoadedAddon> addons = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private ScrollView mainScroll;
+    private final Map<String, Integer> scrollMemory = new HashMap<>();
+    private final Map<String, Integer> shelfScrollMemory = new HashMap<>();
+    private String renderedKey;
+    private boolean userTouchedScroll;
     private final List<JSONObject> heroItems = new ArrayList<>();
     private int heroIndex = 0;
 
@@ -185,13 +190,18 @@ public final class StremioActivity extends Activity {
             headerRefreshBtn = flatButton("↻ Refresh", textSecondary);
             headerRefreshBtn.setTextSize(12f);
             headerRefreshBtn.setPadding(dp(10), 0, dp(6), 0);
-            headerRefreshBtn.setOnClickListener(v -> reloadAddonsAndRender());
+            headerRefreshBtn.setOnClickListener(v -> forceRefresh());
             topBar.addView(headerRefreshBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
 
             root.addView(topBar);
             root.addView(divider());
 
             ScrollView scroll = new ScrollView(this);
+            mainScroll = scroll;
+            scroll.setOnTouchListener((v, ev) -> {
+                userTouchedScroll = true;
+                return false;
+            });
             scroll.setFillViewport(true);
             bodyContainer = new LinearLayout(this);
             bodyContainer.setOrientation(LinearLayout.VERTICAL);
@@ -280,6 +290,10 @@ public final class StremioActivity extends Activity {
             }
             lastSearchQuery = "";
             renderActiveTab();
+            return;
+        }
+        if (!"home".equals(activeTab)) {
+            switchTab("home");
             return;
         }
         super.onBackPressed();
@@ -375,8 +389,10 @@ public final class StremioActivity extends Activity {
     private void reloadAddonsAndRender() {
         final int requestId = ++reloadGeneration;
         main.removeCallbacks(heroAutoAdvance);
-        bodyContainer.removeAllViews();
-        bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
+        if (addons.isEmpty()) {
+            bodyContainer.removeAllViews();
+            bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
+        }
         List<String> urls = addonStore.getManifestUrls();
 
         safeExec(() -> {
@@ -422,10 +438,20 @@ public final class StremioActivity extends Activity {
         });
     }
 
+    private void forceRefresh() {
+        client.expireCached();
+        Toast.makeText(this, "Refreshing...", Toast.LENGTH_SHORT).show();
+        reloadAddonsAndRender();
+    }
+
     private void applyAddons(int requestId, List<LoadedAddon> loaded, boolean redraw) {
         if (isFinishing() || isDestroyed() || requestId != reloadGeneration) return;
+        List<String> order = addonStore.getManifestUrls();
+        List<LoadedAddon> current = new ArrayList<>(loaded);
+        current.removeIf(a -> !order.contains(a.manifestUrl));
+        current.sort(Comparator.comparingInt(a -> order.indexOf(a.manifestUrl)));
         addons.clear();
-        addons.addAll(loaded);
+        addons.addAll(current);
         // A background update must not wipe what the user is doing on another tab
         if (!redraw && !"home".equals(activeTab)) return;
         searchGeneration++;
@@ -485,14 +511,39 @@ public final class StremioActivity extends Activity {
             cell.addView(text);
 
             final String target = tab[0];
-            cell.setOnClickListener(v -> switchTab(target));
+            cell.setOnClickListener(v -> {
+                if (target.equals(activeTab) && settingsPage == null && activeCollectionId == null) {
+                    mainScroll.smoothScrollTo(0, 0);
+                } else {
+                    switchTab(target);
+                }
+            });
             bottomNav.addView(cell, new LinearLayout.LayoutParams(0, dp(50), 1f));
+        }
+    }
+
+    private String screenKey() {
+        return activeTab + "|" + settingsPage + "|" + activeCollectionId;
+    }
+
+    /** Scrolls back once late-loading content is tall enough, unless the user takes over. */
+    private void restoreScroll(String key, int y, int attempts) {
+        if (mainScroll == null || userTouchedScroll || !key.equals(screenKey())) return;
+        mainScroll.scrollTo(0, y);
+        if (mainScroll.getScrollY() < y && attempts > 0) {
+            main.postDelayed(() -> restoreScroll(key, y, attempts - 1), 50L);
         }
     }
 
     private void renderActiveTab() {
         main.removeCallbacks(heroAutoAdvance);
+        String key = screenKey();
+        if (renderedKey != null && mainScroll != null) scrollMemory.put(renderedKey, mainScroll.getScrollY());
+        renderedKey = key;
+        Integer saved = scrollMemory.get(key);
+        userTouchedScroll = false;
         bodyContainer.removeAllViews();
+        main.post(() -> restoreScroll(key, saved != null ? saved : 0, 30));
         if (headerRefreshBtn != null) {
             headerRefreshBtn.setVisibility("home".equals(activeTab) ? View.VISIBLE : View.GONE);
         }
@@ -518,6 +569,10 @@ public final class StremioActivity extends Activity {
 
     // ==================== HOME TAB ====================
     private void renderHomeTab() {
+        if (addons.isEmpty() && !addonStore.getManifestUrls().isEmpty()) {
+            bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
+            return;
+        }
         if (addons.isEmpty()) {
             LinearLayout emptyCard = new LinearLayout(this);
             emptyCard.setOrientation(LinearLayout.VERTICAL);
@@ -606,6 +661,12 @@ public final class StremioActivity extends Activity {
 
     private void loadHomeCatalogShelf(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero) {
         sectionSlot.removeAllViews();
+        sectionSlot.addView(sectionHeader(ref.label));
+        TextView placeholder = label("Loading...", 12, false, textSecondary);
+        placeholder.setGravity(Gravity.CENTER);
+        placeholder.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
+        sectionSlot.addView(placeholder, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(libraryStore.getCompactPosters() ? 158 : 182)));
         safeExec(() -> {
             // Saved titles first, so Home fills without waiting for the network
             JSONObject saved = client.peekCatalog(ref.addon.manifestUrl, ref.type, ref.id);
@@ -645,7 +706,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void showHomeShelf(LinearLayout sectionSlot, CatalogRef ref, List<JSONObject> items, boolean seedHero) {
-        if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
+        if (isFinishing() || isDestroyed() || !"home".equals(activeTab) || !sectionSlot.isAttachedToWindow()) return;
         sectionSlot.removeAllViews();
         if (items.isEmpty()) return;
         if (seedHero && heroSlot != null && heroSlot.isAttachedToWindow()) {
@@ -658,7 +719,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void showShelfError(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero, String errMsg) {
-        if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
+        if (isFinishing() || isDestroyed() || !"home".equals(activeTab) || !sectionSlot.isAttachedToWindow()) return;
         sectionSlot.removeAllViews();
         LinearLayout errRow = new LinearLayout(this);
         errRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -691,7 +752,7 @@ public final class StremioActivity extends Activity {
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button refreshNow = flatButton("Refresh", accentColor);
         refreshNow.setTextSize(11f);
-        refreshNow.setOnClickListener(v -> reloadAddonsAndRender());
+        refreshNow.setOnClickListener(v -> forceRefresh());
         banner.addView(refreshNow);
         homeBannerSlot.addView(banner, blp);
     }
@@ -819,6 +880,12 @@ public final class StremioActivity extends Activity {
             }
             hsv.addView(row);
             parent.addView(hsv);
+            if (!items.isEmpty()) {
+                String shelfKey = activeTab + "|" + fallbackType + "|" + items.get(0).optString("id", "");
+                Integer x = shelfScrollMemory.get(shelfKey);
+                if (x != null) hsv.post(() -> hsv.scrollTo(x, 0));
+                hsv.setOnScrollChangeListener((v, sx, sy, ox, oy) -> shelfScrollMemory.put(shelfKey, sx));
+            }
         } else {
             int maxItems = Math.min(items.size(), shelfRows * 3);
             renderPosterGrid(parent, items.subList(0, maxItems), fallbackType, null);
@@ -1493,8 +1560,11 @@ public final class StremioActivity extends Activity {
 
     private void openSettingsPage(String page) {
         settingsPage = page;
+        if (page != null) {
+            // A page opens at the top; the category list keeps its place
+            scrollMemory.remove(screenKey());
+        }
         renderActiveTab();
-        if (bodyContainer.getParent() instanceof ScrollView scroll) scroll.scrollTo(0, 0);
     }
 
     private void renderSettingsRoot() {

@@ -457,6 +457,16 @@ public final class LibraryStore {
             settings.put("autoplayNext", getAutoplayNext());
             settings.put("rememberProgress", getRememberProgress());
             settings.put("autoExternalOnError", getAutoExternalOnError());
+            settings.put("subSize", getSubSizeIdx());
+            settings.put("subColor", getSubColorIdx());
+            settings.put("subBold", getSubBold());
+            settings.put("subBackground", getSubBackground());
+            settings.put("subLang", getSubLang());
+            settings.put("audioLang", getAudioLang());
+            settings.put("aspect", getAspectMode());
+            settings.put("buffer", getBufferMode());
+            settings.put("hiddenCatalogs",
+                new JSONArray(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>())));
             root.put("settings", settings);
             return root.toString(2);
         } catch (Throwable t) {
@@ -495,6 +505,20 @@ public final class LibraryStore {
                 setAutoplayNext(settings.optBoolean("autoplayNext", true));
                 setRememberProgress(settings.optBoolean("rememberProgress", true));
                 setAutoExternalOnError(settings.optBoolean("autoExternalOnError", false));
+                setSubSizeIdx(settings.optInt("subSize", 1));
+                setSubColorIdx(settings.optInt("subColor", 0));
+                setSubBold(settings.optBoolean("subBold", false));
+                setSubBackground(settings.optBoolean("subBackground", true));
+                setSubLang(settings.optString("subLang", ""));
+                setAudioLang(settings.optString("audioLang", ""));
+                setAspectMode(settings.optInt("aspect", 0));
+                setBufferMode(settings.optInt("buffer", 1));
+                JSONArray hidden = settings.optJSONArray("hiddenCatalogs");
+                if (hidden != null) {
+                    Set<String> keys = new HashSet<>();
+                    for (int i = 0; i < hidden.length(); i++) keys.add(hidden.optString(i, ""));
+                    prefs.edit().putStringSet("pref_hidden_catalogs", keys).apply();
+                }
             }
 
             if (addonStore != null && root.has("addons")) {

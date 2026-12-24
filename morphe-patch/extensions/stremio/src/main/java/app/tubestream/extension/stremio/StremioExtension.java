@@ -229,6 +229,9 @@ public final class StremioExtension {
                 return false;
             }
 
+            // A video drawn over the header owns the tap (watch page, miniplayer)
+            if (isVideoAt(root, Math.round(rawX), Math.round(rawY))) return false;
+
             // 1. A logo found by resource ID: its own rectangle, plus some padding
             View logo = findLogoById(root);
             if (logo != null) {
@@ -371,6 +374,20 @@ public final class StremioExtension {
         } catch (Throwable t) {
             return "";
         }
+    }
+
+    private static boolean isVideoAt(View view, int x, int y) {
+        if (view == null || view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0.1f) return false;
+        if (view instanceof android.view.SurfaceView || view instanceof android.view.TextureView) {
+            Rect r = new Rect();
+            return getScreenRect(view, r) && r.contains(x, y);
+        }
+        if (view instanceof ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (isVideoAt(vg.getChildAt(i), x, y)) return true;
+            }
+        }
+        return false;
     }
 
     private static View findLogoById(ViewGroup root) {
