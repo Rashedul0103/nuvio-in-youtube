@@ -549,9 +549,12 @@ public final class StremioActivity extends Activity {
     private String manifestSignature(String url, JSONObject m) {
         JSONArray cats = m.optJSONArray("catalogs");
         JSONArray res = m.optJSONArray("resources");
+        int colSig = (m.has("collections") ? 1 : 0) + (m.has("folders") ? 2 : 0)
+            + (m.has("nuvioCollections") ? 4 : 0) + (m.has("homeCollections") ? 8 : 0)
+            + (m.has("collectionGroups") ? 16 : 0) + (m.has("collectionsUrl") ? 32 : 0);
         return url + "|" + m.optString("id", "") + "|" + m.optString("name", "")
             + "|" + m.optString("version", "") + "|" + (cats != null ? cats.length() : 0)
-            + "|" + (res != null ? res.length() : 0) + ";";
+            + "|" + (res != null ? res.length() : 0) + "|" + colSig + ";";
     }
 
     private String metasSignature(JSONArray metas) {
@@ -578,8 +581,8 @@ public final class StremioActivity extends Activity {
         addons.clear();
         addons.addAll(current);
         refreshAddonCollectionsAsync(requestId);
-        // A background update must not wipe what the user is doing on another tab
-        if (!redraw && !"home".equals(activeTab)) return;
+        // A background update must not wipe what the user is doing on another tab or detail view
+        if (!redraw && (!"home".equals(activeTab) || activeDetails != null || activeAddonCollection != null)) return;
         searchGeneration++;
         discoverGeneration++;
         heroItems.clear();
@@ -874,9 +877,12 @@ public final class StremioActivity extends Activity {
         List<CatalogRef> collectionCatalogs = new ArrayList<>();
         List<CatalogRef> catalogs = new ArrayList<>();
         for (CatalogRef ref : allCatalogs) {
-            if (!ref.showInHome || libraryStore.isCatalogHidden(catalogKey(ref))) continue;
-            if (isCollectionType(ref.type)) collectionCatalogs.add(ref);
-            else catalogs.add(ref);
+            if (libraryStore.isCatalogHidden(catalogKey(ref))) continue;
+            if (isCollectionType(ref.type)) {
+                collectionCatalogs.add(ref);
+            } else if (ref.showInHome) {
+                catalogs.add(ref);
+            }
         }
 
         for (CatalogRef colRef : collectionCatalogs) {
@@ -1019,7 +1025,19 @@ public final class StremioActivity extends Activity {
             renderHeroCard();
         }
         sectionSlot.addView(sectionHeader(ref.label));
-        renderShelfItems(sectionSlot, items, ref.type);
+        // Auto-promote catalogs whose returned metas are Nuvio/Xperience collection folders
+        List<LibraryStore.AddonCollectionFolder> detectedFolders = new ArrayList<>();
+        for (JSONObject item : items) {
+            if (isCollectionMeta(item, ref.type)) {
+                LibraryStore.AddonCollectionFolder f = LibraryStore.parseCollectionFolder(item, ref.addon.manifestUrl);
+                if (f != null) detectedFolders.add(f);
+            }
+        }
+        if (!detectedFolders.isEmpty() && detectedFolders.size() * 2 >= items.size()) {
+            renderAddonCollectionFolderRow(sectionSlot, detectedFolders);
+        } else {
+            renderShelfItems(sectionSlot, items, ref.type);
+        }
     }
 
     private void showShelfError(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero, String errMsg) {
@@ -2210,6 +2228,28 @@ public final class StremioActivity extends Activity {
             libraryStore.getAutoRotateHero(), v -> { libraryStore.setAutoRotateHero(v); renderActiveTab(); }));
         bodyContainer.addView(layoutCard);
 
+        // Nuvio / Xperience Collections row management
+        bodyContainer.addView(sectionHeader("Collections"));
+        LinearLayout colCard = settingsCard();
+        List<LibraryStore.AddonCollectionGroup> allGroups = getAllCollectionGroups();
+        int folderTotal = 0;
+        for (LibraryStore.AddonCollectionGroup g : allGroups) folderTotal += g.folders.size();
+        String colSummary = allGroups.isEmpty()
+            ? "Auto-discovered from compatible addons, or import an Xperience / Nuvio collections JSON file or URL."
+            : (allGroups.size() + (allGroups.size() == 1 ? " row" : " rows") + " · " + folderTotal + " covers active on Home");
+        colCard.addView(label(colSummary, 12, false, textSecondary));
+        colCard.addView(spacer(10));
+        LinearLayout colBtns = new LinearLayout(this);
+        colBtns.setOrientation(LinearLayout.HORIZONTAL);
+        Button impBtn = primaryRoundedButton("+ Import JSON");
+        impBtn.setOnClickListener(v -> showImportCollectionsDialog());
+        colBtns.addView(impBtn, marginRight(36, 8));
+        Button refBtn = outlineButton("↻ Refresh");
+        refBtn.setOnClickListener(v -> forceRefresh());
+        colBtns.addView(refBtn, marginRight(36, 0));
+        colCard.addView(colBtns);
+        bodyContainer.addView(colCard);
+
         List<CatalogRef> catalogs = collectCatalogs("all");
         LinearLayout catHead = new LinearLayout(this);
         catHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -2735,11 +2775,18 @@ public final class StremioActivity extends Activity {
         if (m == null) return false;
         String t = m.optString("type", fallbackType);
         if (isCollectionType(t)) return true;
-        if (m.optJSONArray("catalogSources") != null || m.optJSONArray("sources") != null || m.optJSONArray("catalogs") != null) {
+        if (m.optJSONArray("catalogSources") != null || m.optJSONArray("sources") != null
+            || m.optJSONArray("catalogs") != null || m.optJSONArray("lists") != null
+            || m.optJSONObject("catalogSource") != null) {
             return true;
         }
         JSONObject bh = m.optJSONObject("behaviorHints");
-        return bh != null && bh.optBoolean("isCollection", false);
+        if (bh != null) {
+            if (bh.optBoolean("isCollection", false)) return true;
+            String vm = bh.optString("viewMode", "");
+            if ("collection".equalsIgnoreCase(vm) || "collections".equalsIgnoreCase(vm)) return true;
+        }
+        return false;
     }
 
     private List<LibraryStore.AddonCollectionGroup> getAllCollectionGroups() {
@@ -2749,14 +2796,41 @@ public final class StremioActivity extends Activity {
         return out;
     }
 
+    private boolean manifestDeclaresEmbeddedCollections(JSONObject manifest) {
+        if (manifest == null) return false;
+        if (manifest.has("collections") || manifest.has("folders")
+            || manifest.has("nuvioCollections") || manifest.has("homeCollections")
+            || manifest.has("collectionGroups")) {
+            return true;
+        }
+        JSONObject bh = manifest.optJSONObject("behaviorHints");
+        if (bh != null && (bh.has("collections") || bh.has("folders") || bh.has("nuvioCollections"))) {
+            return true;
+        }
+        return false;
+    }
+
+    private String manifestCollectionsUrl(JSONObject manifest) {
+        if (manifest == null) return "";
+        String url = manifest.optString("collectionsUrl", "").trim();
+        if (!url.isEmpty()) return url;
+        JSONObject bh = manifest.optJSONObject("behaviorHints");
+        if (bh != null) {
+            url = bh.optString("collectionsUrl", "").trim();
+            if (!url.isEmpty()) return url;
+        }
+        return "";
+    }
+
     private void refreshAddonCollectionsAsync(int requestId) {
         final List<LoadedAddon> snap = new ArrayList<>(addons);
         safeExec(() -> {
             List<LibraryStore.AddonCollectionGroup> found = new ArrayList<>();
             for (LoadedAddon addon : snap) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
-                // 1. Embedded "collections" or "folders" right inside manifest.json
-                if (addon.manifest.has("collections") || addon.manifest.has("folders")) {
+                int beforeCount = found.size();
+                // 1. Embedded collections/folders inside manifest.json (including Nuvio/Xperience aliases)
+                if (manifestDeclaresEmbeddedCollections(addon.manifest)) {
                     found.addAll(LibraryStore.parseNuvioCollectionsJson(
                         addon.manifest.toString(),
                         addon.name + " Collections",
@@ -2764,17 +2838,24 @@ public final class StremioActivity extends Activity {
                         "addon"
                     ));
                 }
-                // 2. Optional /collections.json endpoint if addon advertises collection resource
-                if (StremioClient.supportsResource(addon.manifest, "collection")
-                    || StremioClient.supportsResource(addon.manifest, "collections")) {
-                    StremioClient.Result<JSONObject> res = client.fetchCollections(addon.manifestUrl);
-                    if (res != null && res.data != null) {
-                        found.addAll(LibraryStore.parseNuvioCollectionsJson(
-                            res.data.toString(),
-                            addon.name + " Collections",
-                            addon.manifestUrl,
-                            "addon"
-                        ));
+                // 2. Fetch /collections.json, /nuvio/collections.json, or manifest.collectionsUrl
+                //    (accepts both JSON objects and arrays; negative-cached for 30 min so zero 404 spam)
+                if (found.size() == beforeCount) {
+                    String explicitUrl = manifestCollectionsUrl(addon.manifest);
+                    boolean declaresCollectionRes = StremioClient.supportsResource(addon.manifest, "collection")
+                        || StremioClient.supportsResource(addon.manifest, "collections");
+                    JSONArray cats = addon.manifest.optJSONArray("catalogs");
+                    boolean hasCatalogs = cats != null && cats.length() > 0;
+                    if (!explicitUrl.isEmpty() || declaresCollectionRes || hasCatalogs) {
+                        StremioClient.Result<String> res = client.fetchCollectionsRaw(addon.manifestUrl, explicitUrl);
+                        if (res != null && res.data != null) {
+                            found.addAll(LibraryStore.parseNuvioCollectionsJson(
+                                res.data,
+                                addon.name + " Collections",
+                                addon.manifestUrl,
+                                "addon"
+                            ));
+                        }
                     }
                 }
             }
@@ -2783,16 +2864,27 @@ public final class StremioActivity extends Activity {
                 boolean changed = found.size() != addonCollectionGroups.size();
                 if (!changed) {
                     for (int i = 0; i < found.size(); i++) {
-                        if (!found.get(i).id.equals(addonCollectionGroups.get(i).id)
-                            || found.get(i).folders.size() != addonCollectionGroups.get(i).folders.size()) {
+                        LibraryStore.AddonCollectionGroup a = found.get(i);
+                        LibraryStore.AddonCollectionGroup b = addonCollectionGroups.get(i);
+                        if (!a.id.equals(b.id) || !a.title.equals(b.title)
+                            || a.folders.size() != b.folders.size()) {
                             changed = true;
                             break;
                         }
+                        for (int j = 0; j < a.folders.size(); j++) {
+                            String ca = a.folders.get(j).coverImageUrl != null ? a.folders.get(j).coverImageUrl : "";
+                            String cb = b.folders.get(j).coverImageUrl != null ? b.folders.get(j).coverImageUrl : "";
+                            if (!ca.equals(cb) || a.folders.get(j).hideTitle != b.folders.get(j).hideTitle) {
+                                changed = true;
+                                break;
+                            }
+                        }
+                        if (changed) break;
                     }
                 }
                 addonCollectionGroups.clear();
                 addonCollectionGroups.addAll(found);
-                if (changed && "home".equals(activeTab) && activeAddonCollection == null) {
+                if (changed && "home".equals(activeTab) && activeAddonCollection == null && activeDetails == null) {
                     renderActiveTab();
                 }
             });
@@ -2833,10 +2925,12 @@ public final class StremioActivity extends Activity {
         } else if ("SQUARE".equals(shape)) {
             wDp = 122; hDp = 122;
         } else {
-            wDp = 186; hDp = 106;
+            wDp = 196; hDp = 110;
         }
         int cardW = dp(wDp);
         int cardH = dp(hDp);
+        boolean hasCover = f.coverImageUrl != null && !f.coverImageUrl.isEmpty();
+        boolean cleanLogoTile = f.hideTitle && hasCover;
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -2845,16 +2939,18 @@ public final class StremioActivity extends Activity {
         wrap.setLayoutParams(lp);
 
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackground(roundedBg(surfaceColor, 12, dividerColor, 1));
+        frame.setBackground(roundedBg(
+            cleanLogoTile && darkMode ? Color.BLACK : surfaceColor, 12, dividerColor, 1
+        ));
         ImageView img = new ImageView(this);
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         frame.addView(img, new FrameLayout.LayoutParams(cardW, cardH));
-        if (f.coverImageUrl != null && !f.coverImageUrl.isEmpty()) {
-            PosterLoader.load(img, f.coverImageUrl, Math.min(cardW + dp(40), 420), dp(12));
+        if (hasCover) {
+            PosterLoader.load(img, f.coverImageUrl, Math.min(cardW + dp(48), 460), dp(12));
         }
 
-        // Subtle scrim + title overlay when not hidden
-        if (!f.hideTitle || f.coverImageUrl == null || f.coverImageUrl.isEmpty()) {
+        // Only draw scrim + title overlay when hideTitle is false or cover art is missing
+        if (!cleanLogoTile) {
             View scrim = new View(this);
             scrim.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -2869,20 +2965,20 @@ public final class StremioActivity extends Activity {
             frame.addView(tOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
             ));
-        }
 
-        // Small catalog count pill at top-right
-        int count = f.sources != null ? f.sources.size() : 0;
-        if (count > 0) {
-            TextView badge = label(count + (count == 1 ? " list" : " lists"), 9, true, Color.WHITE);
-            badge.setIncludeFontPadding(false);
-            badge.setPadding(dp(6), dp(3), dp(6), dp(3));
-            badge.setBackground(roundedBg(Color.argb(190, 15, 15, 18), 6, 0, 0));
-            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END
-            );
-            blp.setMargins(0, dp(6), dp(6), 0);
-            frame.addView(badge, blp);
+            // Small catalog count pill only on titled cards (never covers clean brand logos)
+            int count = f.sources != null ? f.sources.size() : 0;
+            if (count > 0) {
+                TextView badge = label(count + (count == 1 ? " list" : " lists"), 9, true, Color.WHITE);
+                badge.setIncludeFontPadding(false);
+                badge.setPadding(dp(6), dp(3), dp(6), dp(3));
+                badge.setBackground(roundedBg(Color.argb(190, 15, 15, 18), 6, 0, 0));
+                FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END
+                );
+                blp.setMargins(0, dp(6), dp(6), 0);
+                frame.addView(badge, blp);
+            }
         }
 
         wrap.addView(frame, new LinearLayout.LayoutParams(cardW, cardH));
@@ -2952,10 +3048,30 @@ public final class StremioActivity extends Activity {
                 if (!addonStore.isEnabled(a.manifestUrl)) continue;
                 String aid = a.manifest.optString("id", "").toLowerCase(java.util.Locale.US);
                 String aname = a.name != null ? a.name.toLowerCase(java.util.Locale.US) : "";
-                if (aid.equals(target) || aid.contains(target) || target.contains(aid) && !aid.isEmpty() || aname.contains(target)) {
+                if (aid.equals(target) || aid.contains(target) || (!aid.isEmpty() && target.contains(aid)) || aname.contains(target)) {
                     return a.manifestUrl;
                 }
             }
+        }
+        // Smart match: find any enabled addon whose manifest declares this exact catalogId
+        if (src.catalogId != null && !src.catalogId.isEmpty() && !src.catalogId.startsWith("__meta__:")) {
+            String fallbackMatch = "";
+            for (LoadedAddon a : addons) {
+                if (!addonStore.isEnabled(a.manifestUrl)) continue;
+                JSONArray cats = a.manifest.optJSONArray("catalogs");
+                if (cats == null) continue;
+                for (int i = 0; i < cats.length(); i++) {
+                    JSONObject c = cats.optJSONObject(i);
+                    if (c == null) continue;
+                    if (src.catalogId.equals(c.optString("id", ""))) {
+                        if (src.type != null && src.type.equalsIgnoreCase(c.optString("type", ""))) {
+                            return a.manifestUrl;
+                        }
+                        if (fallbackMatch.isEmpty()) fallbackMatch = a.manifestUrl;
+                    }
+                }
+            }
+            if (!fallbackMatch.isEmpty()) return fallbackMatch;
         }
         if (fallbackAddonUrl != null && !fallbackAddonUrl.isEmpty()) return fallbackAddonUrl;
         for (LoadedAddon a : addons) {

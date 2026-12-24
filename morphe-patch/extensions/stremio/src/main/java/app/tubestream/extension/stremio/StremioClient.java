@@ -47,6 +47,11 @@ public final class StremioClient {
     }
 
     private static final LruCache<String, MemEntry> MEM_CACHE = new LruCache<>(48);
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> COLLECTIONS_RAW_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> COLLECTIONS_MISS_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long COLLECTIONS_MISS_TTL_MS = 30L * 60L * 1000L;
     private File cacheDir;
     private volatile boolean cacheDirReady = false;
     private volatile long expireBeforeMs = 0L;
@@ -54,6 +59,8 @@ public final class StremioClient {
     /** Makes the next requests go to the network; saved copies remain the offline fallback. */
     public void expireCached() {
         expireBeforeMs = System.currentTimeMillis();
+        COLLECTIONS_RAW_CACHE.clear();
+        COLLECTIONS_MISS_CACHE.clear();
     }
 
     public StremioClient() {}
@@ -67,6 +74,8 @@ public final class StremioClient {
 
     public static void clearCache(Context context) {
         MEM_CACHE.evictAll();
+        COLLECTIONS_RAW_CACHE.clear();
+        COLLECTIONS_MISS_CACHE.clear();
         try {
             File dir = new File(context.getCacheDir(), CACHE_DIR);
             File[] files = dir.listFiles();
@@ -236,6 +245,53 @@ public final class StremioClient {
         } catch (Throwable t) {
             return Result.fail("Collections request failed.");
         }
+    }
+
+    /**
+     * Fetches Nuvio / Xperience collections JSON (object OR top-level array) from an addon.
+     * Probes explicitUrl (if provided), /collections.json, and /nuvio/collections.json with a
+     * 30-minute negative cache so addons without collections are only probed once.
+     */
+    public Result<String> fetchCollectionsRaw(String baseUrl, String explicitUrl) {
+        String key = (baseUrl != null ? baseUrl : "") + "|" + (explicitUrl != null ? explicitUrl : "");
+        String cachedHit = COLLECTIONS_RAW_CACHE.get(key);
+        if (cachedHit != null) return Result.ok(cachedHit);
+        Long missAt = COLLECTIONS_MISS_CACHE.get(key);
+        if (missAt != null && (System.currentTimeMillis() - missAt) < COLLECTIONS_MISS_TTL_MS) {
+            return Result.fail("No collections endpoint.");
+        }
+
+        List<String> candidates = new ArrayList<>();
+        if (explicitUrl != null && !explicitUrl.trim().isEmpty()) {
+            String eu = explicitUrl.trim();
+            if (eu.startsWith("https://") || eu.startsWith("http://")) {
+                candidates.add(eu);
+            } else {
+                candidates.add(buildResourceUrl(baseUrl, eu));
+            }
+        }
+        if (baseUrl != null && !baseUrl.trim().isEmpty()) {
+            candidates.add(buildResourceUrl(baseUrl, "/collections.json"));
+            candidates.add(buildResourceUrl(baseUrl, "/nuvio/collections.json"));
+        }
+
+        for (String url : candidates) {
+            if (url == null || url.isEmpty()) continue;
+            Result<String> res = fetchRawJsonUrl(url);
+            if (res != null && res.data != null) {
+                String body = res.data.trim();
+                if (body.startsWith("{") || body.startsWith("[")) {
+                    if (body.contains("folders") || body.contains("collections")
+                        || body.contains("catalogSources") || body.contains("coverImage")) {
+                        COLLECTIONS_RAW_CACHE.put(key, body);
+                        COLLECTIONS_MISS_CACHE.remove(key);
+                        return Result.ok(body);
+                    }
+                }
+            }
+        }
+        COLLECTIONS_MISS_CACHE.put(key, System.currentTimeMillis());
+        return Result.fail("No collections found.");
     }
 
     /** Fetches an arbitrary HTTP/HTTPS JSON URL (object or array wrapped into {collections:[...]}). */
