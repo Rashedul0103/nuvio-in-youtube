@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * Compact, minimal TubeStream (Stremio/Nuvio-style) Activity matching the web preview.
@@ -62,7 +63,8 @@ public final class StremioActivity extends Activity {
         "Documentary", "Drama", "Fantasy", "Horror", "Mystery", "Sci-Fi", "Thriller"
     };
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(3);
+    private final ExecutorService executor = Executors.newFixedThreadPool(6);
+    private final ExecutorService manifestPool = Executors.newFixedThreadPool(4);
     private final Handler main = new Handler(Looper.getMainLooper());
     private StremioClient client;
 
@@ -298,6 +300,7 @@ public final class StremioActivity extends Activity {
             pendingSearchRunnable = null;
         }
         executor.shutdownNow();
+        manifestPool.shutdownNow();
     }
 
     @Override
@@ -370,32 +373,59 @@ public final class StremioActivity extends Activity {
         List<String> urls = addonStore.getManifestUrls();
 
         safeExec(() -> {
-            List<LoadedAddon> loaded = new ArrayList<>();
+            // 1. Draw straight away from saved manifests when every addon has one
+            List<LoadedAddon> saved = new ArrayList<>();
+            StringBuilder savedSignature = new StringBuilder();
             for (String url : urls) {
-                StremioClient.Result<JSONObject> res = client.fetchManifest(url);
-                if (res.data != null) {
-                    loaded.add(new LoadedAddon(url, res.data));
-                } else {
-                    // Keep unreachable addons in the list so Settings indices stay 1:1 with AddonStore
-                    JSONObject placeholder = new JSONObject();
-                    try {
-                        placeholder.put("name", "Offline / unreachable addon");
-                        placeholder.put("catalogs", new JSONArray());
-                    } catch (Throwable ignored) {}
-                    loaded.add(new LoadedAddon(url, placeholder));
-                }
+                JSONObject manifest = client.peekManifest(url);
+                if (manifest == null) break;
+                saved.add(new LoadedAddon(url, manifest));
+                savedSignature.append(manifest.toString());
             }
-            main.post(() -> {
-                if (isFinishing() || isDestroyed() || requestId != reloadGeneration) return;
-                searchGeneration++;
-                discoverGeneration++;
-                addons.clear();
-                addons.addAll(loaded);
-                heroItems.clear();
-                heroIndex = 0;
-                renderActiveTab();
-            });
+            final boolean drewSaved = !urls.isEmpty() && saved.size() == urls.size();
+            if (drewSaved) main.post(() -> applyAddons(requestId, saved, true));
+
+            // 2. Refresh all addons at once, not one after another
+            List<Future<StremioClient.Result<JSONObject>>> pending = new ArrayList<>();
+            try {
+                for (String url : urls) pending.add(manifestPool.submit(() -> client.fetchManifest(url)));
+            } catch (Throwable ignored) {
+                return; // screen closed
+            }
+            List<LoadedAddon> loaded = new ArrayList<>();
+            StringBuilder signature = new StringBuilder();
+            for (int i = 0; i < urls.size(); i++) {
+                JSONObject manifest = null;
+                try {
+                    manifest = pending.get(i).get().data;
+                } catch (Throwable ignored) {}
+                if (manifest == null) {
+                    // Keep unreachable addons in the list so Settings indices stay 1:1 with AddonStore
+                    manifest = new JSONObject();
+                    try {
+                        manifest.put("name", "Offline / unreachable addon");
+                        manifest.put("catalogs", new JSONArray());
+                    } catch (Throwable ignored) {}
+                }
+                loaded.add(new LoadedAddon(urls.get(i), manifest));
+                signature.append(manifest.toString());
+            }
+            if (drewSaved && signature.toString().equals(savedSignature.toString())) return;
+            main.post(() -> applyAddons(requestId, loaded, !drewSaved));
         });
+    }
+
+    private void applyAddons(int requestId, List<LoadedAddon> loaded, boolean redraw) {
+        if (isFinishing() || isDestroyed() || requestId != reloadGeneration) return;
+        addons.clear();
+        addons.addAll(loaded);
+        // A background update must not wipe what the user is doing on another tab
+        if (!redraw && !"home".equals(activeTab)) return;
+        searchGeneration++;
+        discoverGeneration++;
+        heroItems.clear();
+        heroIndex = 0;
+        renderActiveTab();
     }
 
     private void switchTab(String tab) {
@@ -549,7 +579,7 @@ public final class StremioActivity extends Activity {
 
         // Addon catalogs (no duplicate All/Movies/Series filter bar — full filtering lives in Search → Discover)
         List<CatalogRef> catalogs = collectCatalogs("all");
-        boolean firstHeroSeeded = !heroItems.isEmpty();
+        boolean firstHeroSeeded = false;
         for (CatalogRef ref : catalogs) {
             final LinearLayout sectionSlot = new LinearLayout(this);
             sectionSlot.setOrientation(LinearLayout.VERTICAL);
@@ -563,72 +593,93 @@ public final class StremioActivity extends Activity {
     private void loadHomeCatalogShelf(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero) {
         sectionSlot.removeAllViews();
         safeExec(() -> {
+            // Saved titles first, so Home fills without waiting for the network
+            JSONObject saved = client.peekCatalog(ref.addon.manifestUrl, ref.type, ref.id);
+            JSONArray savedMetas = saved != null ? saved.optJSONArray("metas") : null;
+            final String shown = savedMetas != null ? savedMetas.toString() : null;
+            if (savedMetas != null) {
+                List<JSONObject> items = visibleMetas(savedMetas);
+                main.post(() -> showHomeShelf(sectionSlot, ref, items, seedHero));
+            }
+
             StremioClient.Result<JSONObject> res = client.fetchCatalog(ref.addon.manifestUrl, ref.type, ref.id, null, null);
             JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
             if (res.error != null || metas == null) {
+                if (shown != null) return;
                 final String errMsg = res.error != null ? res.error : "Could not load catalog.";
-                main.post(() -> {
-                    if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
-                    sectionSlot.removeAllViews();
-                    LinearLayout errRow = new LinearLayout(this);
-                    errRow.setOrientation(LinearLayout.HORIZONTAL);
-                    errRow.setGravity(Gravity.CENTER_VERTICAL);
-                    errRow.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
-                    errRow.setPadding(dp(12), dp(8), dp(8), dp(8));
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    lp.setMargins(0, dp(8), 0, 0);
-                    errRow.addView(label(ref.label + " · " + errMsg, 11, false, textSecondary),
-                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    Button retry = flatButton("Retry", accentColor);
-                    retry.setTextSize(11f);
-                    retry.setOnClickListener(v -> loadHomeCatalogShelf(sectionSlot, ref, seedHero));
-                    errRow.addView(retry);
-                    sectionSlot.addView(errRow, lp);
-                });
+                main.post(() -> showShelfError(sectionSlot, ref, seedHero, errMsg));
                 return;
             }
-            if (metas.length() == 0) return;
-
-            List<JSONObject> filtered = new ArrayList<>();
-            boolean hideWatched = libraryStore.getHideWatched();
-            for (int i = 0; i < metas.length(); i++) {
-                JSONObject m = metas.optJSONObject(i);
-                if (m == null) continue;
-                String id = m.optString("id", "");
-                if (hideWatched && !id.isEmpty() && libraryStore.isWatched(id)) continue;
-                filtered.add(m);
-            }
-            if (filtered.isEmpty()) return;
-
-            final boolean isStale = res.fromStaleCache;
-            main.post(() -> {
-                if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
-                if (isStale && !homeStaleBannerShown && homeBannerSlot != null) {
-                    homeStaleBannerShown = true;
-                    LinearLayout banner = new LinearLayout(this);
-                    banner.setOrientation(LinearLayout.HORIZONTAL);
-                    banner.setGravity(Gravity.CENTER_VERTICAL);
-                    banner.setBackground(roundedBg(surfaceColor, 10, accentColor, 1));
-                    banner.setPadding(dp(12), dp(7), dp(8), dp(7));
-                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    blp.setMargins(0, 0, 0, dp(8));
-                    banner.addView(label("Offline · Showing cached catalogs", 11, false, textPrimary),
-                        new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    Button refreshNow = flatButton("Refresh", accentColor);
-                    refreshNow.setTextSize(11f);
-                    refreshNow.setOnClickListener(v -> reloadAddonsAndRender());
-                    banner.addView(refreshNow);
-                    homeBannerSlot.addView(banner, blp);
-                }
-                if (seedHero && heroItems.isEmpty()) {
-                    int count = Math.min(filtered.size(), 5);
-                    for (int i = 0; i < count; i++) heroItems.add(filtered.get(i));
-                    renderHeroCard();
-                }
-                sectionSlot.addView(sectionHeader(ref.label));
-                renderShelfItems(sectionSlot, filtered, ref.type);
-            });
+            if (res.fromStaleCache) main.post(this::showStaleBanner);
+            if (metas.toString().equals(shown)) return;
+            List<JSONObject> items = visibleMetas(metas);
+            main.post(() -> showHomeShelf(sectionSlot, ref, items, seedHero));
         });
+    }
+
+    private List<JSONObject> visibleMetas(JSONArray metas) {
+        List<JSONObject> out = new ArrayList<>();
+        boolean hideWatched = libraryStore.getHideWatched();
+        for (int i = 0; i < metas.length(); i++) {
+            JSONObject m = metas.optJSONObject(i);
+            if (m == null) continue;
+            String id = m.optString("id", "");
+            if (hideWatched && !id.isEmpty() && libraryStore.isWatched(id)) continue;
+            out.add(m);
+        }
+        return out;
+    }
+
+    private void showHomeShelf(LinearLayout sectionSlot, CatalogRef ref, List<JSONObject> items, boolean seedHero) {
+        if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
+        sectionSlot.removeAllViews();
+        if (items.isEmpty()) return;
+        if (seedHero && heroSlot != null && heroSlot.isAttachedToWindow()) {
+            heroItems.clear();
+            heroItems.addAll(items.subList(0, Math.min(items.size(), 5)));
+            renderHeroCard();
+        }
+        sectionSlot.addView(sectionHeader(ref.label));
+        renderShelfItems(sectionSlot, items, ref.type);
+    }
+
+    private void showShelfError(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero, String errMsg) {
+        if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
+        sectionSlot.removeAllViews();
+        LinearLayout errRow = new LinearLayout(this);
+        errRow.setOrientation(LinearLayout.HORIZONTAL);
+        errRow.setGravity(Gravity.CENTER_VERTICAL);
+        errRow.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
+        errRow.setPadding(dp(12), dp(8), dp(8), dp(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(8), 0, 0);
+        errRow.addView(label(ref.label + " · " + errMsg, 11, false, textSecondary),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button retry = flatButton("Retry", accentColor);
+        retry.setTextSize(11f);
+        retry.setOnClickListener(v -> loadHomeCatalogShelf(sectionSlot, ref, seedHero));
+        errRow.addView(retry);
+        sectionSlot.addView(errRow, lp);
+    }
+
+    private void showStaleBanner() {
+        if (isFinishing() || isDestroyed() || !"home".equals(activeTab)) return;
+        if (homeStaleBannerShown || homeBannerSlot == null) return;
+        homeStaleBannerShown = true;
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setBackground(roundedBg(surfaceColor, 10, accentColor, 1));
+        banner.setPadding(dp(12), dp(7), dp(8), dp(7));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(0, 0, 0, dp(8));
+        banner.addView(label("Offline · Showing cached catalogs", 11, false, textPrimary),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button refreshNow = flatButton("Refresh", accentColor);
+        refreshNow.setTextSize(11f);
+        refreshNow.setOnClickListener(v -> reloadAddonsAndRender());
+        banner.addView(refreshNow);
+        homeBannerSlot.addView(banner, blp);
     }
 
     private void renderHeroCard() {

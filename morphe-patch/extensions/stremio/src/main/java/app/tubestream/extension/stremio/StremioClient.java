@@ -122,6 +122,27 @@ public final class StremioClient {
         return getJsonCached(normalized, TTL_MANIFEST_MS);
     }
 
+    /** Saved manifest of any age, or null. Never touches the network. */
+    public JSONObject peekManifest(String manifestUrl) {
+        String normalized = AddonStore.normalizeManifestUrl(manifestUrl);
+        return normalized.isEmpty() ? null : peek(normalized);
+    }
+
+    /** Saved first page of a catalog of any age, or null. Never touches the network. */
+    public JSONObject peekCatalog(String baseUrl, String type, String catalogId) {
+        try {
+            return peek(buildResourceUrl(baseUrl,
+                String.format("/catalog/%s/%s.json", encodeSegment(type), encodeSegment(catalogId))));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private JSONObject peek(String url) {
+        File f = cacheFile(url);
+        return f != null && f.exists() ? readCacheFile(f) : null;
+    }
+
     public Result<JSONObject> testManifestConnection(String manifestUrl) {
         String normalized = AddonStore.normalizeManifestUrl(manifestUrl);
         if (normalized.isEmpty()) return Result.fail("Invalid manifest URL.");
@@ -331,9 +352,16 @@ public final class StremioClient {
     }
 
     private void writeCacheFile(File f, String body) {
-        try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(body.getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable ignored) {}
+        // Write beside the target and rename, so a parallel reader never sees half a file
+        File tmp = new File(f.getPath() + "." + Thread.currentThread().getId() + ".tmp");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(f)) tmp.delete();
+        } catch (Throwable ignored) {
+            tmp.delete();
+        }
     }
 
     private static boolean isSafeRedirectTarget(URL target) {
@@ -385,6 +413,7 @@ public final class StremioClient {
                 return Result.fail("Blocked non-HTTP addon redirect.");
             }
             HttpURLConnection conn = null;
+            boolean reusable = false;
             try {
                 conn = (HttpURLConnection) new URL(current).openConnection();
                 conn.setRequestMethod("GET");
@@ -424,13 +453,14 @@ public final class StremioClient {
                         body.append(line);
                     }
                 }
+                reusable = true; // fully read: keep the socket for the next request
                 return Result.ok(new JSONObject(body.toString()));
             } catch (SocketTimeoutException e) {
                 return Result.fail("Addon timed out (" + (READ_TIMEOUT_MS / 1000) + "s).");
             } catch (Throwable t) {
                 return Result.fail("Addon unreachable. Check connection or manifest link.");
             } finally {
-                if (conn != null) conn.disconnect();
+                if (conn != null && !reusable) conn.disconnect();
             }
         }
         return Result.fail("Too many redirects from addon.");

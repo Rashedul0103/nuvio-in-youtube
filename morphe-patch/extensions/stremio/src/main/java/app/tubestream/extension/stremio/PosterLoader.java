@@ -5,7 +5,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.util.LruCache;
+import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
@@ -17,23 +20,32 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Zero-dependency memory LruCache (24 MB) + disk poster cache (30 MB cap, 7-day TTL).
+ * Zero-dependency memory LruCache (24 MB) + disk poster cache (50 MB cap, 30-day TTL).
+ * Loads only posters on or near the screen, and downloads each one once.
  * Avoids bundling Glide/Coil while keeping posters instant across tab switches and restarts.
  */
 public final class PosterLoader {
     private static final int CACHE_KB = 24 * 1024;
     private static final int TIMEOUT_MS = 7000;
-    private static final long DISK_TTL_MS = 7L * 24L * 60L * 60L * 1000L;
-    private static final long DISK_MAX_BYTES = 30L * 1024L * 1024L;
+    private static final long DISK_TTL_MS = 30L * 24L * 60L * 60L * 1000L;
+    private static final long DISK_MAX_BYTES = 50L * 1024L * 1024L;
     private static final String DISK_DIR = "tubestream_posters";
 
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(4);
+    // Saved posters never wait behind downloads
+    private static final ExecutorService DISK_POOL = Executors.newFixedThreadPool(2);
+    private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(6);
+    private static final Map<String, List<ImageView>> IN_FLIGHT = new HashMap<>();
+    private static int writesSinceTrim = 0;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final LruCache<String, Bitmap> CACHE = new LruCache<>(CACHE_KB) {
         @Override
@@ -46,34 +58,131 @@ public final class PosterLoader {
 
     public static void load(ImageView target, String imageUrl, int maxWidthPx) {
         if (target == null) return;
-        target.setTag(imageUrl);
         if (imageUrl == null || (!imageUrl.startsWith("https://") && !imageUrl.startsWith("http://"))) {
+            target.setTag(null);
             target.setImageDrawable(null);
             return;
         }
-        Bitmap cached = CACHE.get(imageUrl);
-        if (cached != null && !cached.isRecycled()) {
+        final int reqW = Math.max(160, maxWidthPx);
+        final String key = imageUrl + "@" + reqW;
+        target.setTag(key);
+        Bitmap cached = CACHE.get(key);
+        if (cached != null) {
             target.setImageBitmap(cached);
             return;
         }
-        final Context appCtx = target.getContext().getApplicationContext();
-        final int reqW = Math.max(160, maxWidthPx);
-        POOL.execute(() -> {
-            Bitmap bmp = readFromDisk(appCtx, imageUrl, reqW);
-            if (bmp == null) {
-                byte[] raw = downloadBytes(imageUrl);
-                if (raw == null) return;
-                writeToDisk(appCtx, imageUrl, raw);
-                bmp = decodeSampled(raw, reqW);
+        new Waiter(target, imageUrl, key, reqW).start();
+    }
+
+    /** Holds a request back until its view is on screen or about to scroll into it. */
+    private static final class Waiter implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+        private final ImageView target;
+        private final String url;
+        private final String key;
+        private final int reqW;
+
+        Waiter(ImageView target, String url, String key, int reqW) {
+            this.target = target;
+            this.url = url;
+            this.key = key;
+            this.reqW = reqW;
+        }
+
+        void start() {
+            target.addOnAttachStateChangeListener(this);
+            if (target.isAttachedToWindow()) {
+                target.getViewTreeObserver().addOnPreDrawListener(this);
+                target.invalidate();
             }
-            if (bmp == null) return;
-            CACHE.put(imageUrl, bmp);
-            final Bitmap finalBmp = bmp;
-            MAIN.post(() -> {
-                if (imageUrl.equals(target.getTag())) {
-                    target.setImageBitmap(finalBmp);
+        }
+
+        private void stop() {
+            target.removeOnAttachStateChangeListener(this);
+            target.getViewTreeObserver().removeOnPreDrawListener(this);
+        }
+
+        @Override
+        public void onViewAttachedToWindow(View v) {
+            target.getViewTreeObserver().addOnPreDrawListener(this);
+        }
+
+        @Override
+        public void onViewDetachedFromWindow(View v) {
+            target.getViewTreeObserver().removeOnPreDrawListener(this);
+        }
+
+        @Override
+        public boolean onPreDraw() {
+            if (!key.equals(target.getTag())) {
+                stop();
+            } else if (isNearScreen(target)) {
+                stop();
+                fetch(target, url, key, reqW);
+            }
+            return true;
+        }
+    }
+
+    private static boolean isNearScreen(View v) {
+        if (!v.isShown() || !v.isLaidOut()) return false;
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        DisplayMetrics dm = v.getResources().getDisplayMetrics();
+        float marginX = dm.widthPixels * 0.6f;
+        float marginY = dm.heightPixels * 0.6f;
+        return at[0] < dm.widthPixels + marginX && at[0] + v.getWidth() > -marginX
+            && at[1] < dm.heightPixels + marginY && at[1] + v.getHeight() > -marginY;
+    }
+
+    private static void fetch(ImageView target, String url, String key, int reqW) {
+        Bitmap cached = CACHE.get(key);
+        if (cached != null) {
+            target.setImageBitmap(cached);
+            return;
+        }
+        synchronized (IN_FLIGHT) {
+            List<ImageView> waiting = IN_FLIGHT.get(key);
+            if (waiting != null) {
+                waiting.add(target);
+                return;
+            }
+            waiting = new ArrayList<>();
+            waiting.add(target);
+            IN_FLIGHT.put(key, waiting);
+        }
+        final Context appCtx = target.getContext().getApplicationContext();
+        DISK_POOL.execute(() -> {
+            Bitmap saved = readFromDisk(appCtx, url, reqW);
+            if (saved != null) {
+                deliver(key, saved);
+                return;
+            }
+            NET_POOL.execute(() -> {
+                Bitmap bmp = null;
+                try {
+                    byte[] raw = downloadBytes(url);
+                    if (raw != null) {
+                        bmp = decodeSampled(raw, reqW);
+                        if (bmp != null) writeToDisk(appCtx, url, raw);
+                    }
+                } finally {
+                    deliver(key, bmp);
                 }
             });
+        });
+    }
+
+    private static void deliver(String key, Bitmap bmp) {
+        if (bmp != null) CACHE.put(key, bmp);
+        final List<ImageView> waiting;
+        synchronized (IN_FLIGHT) {
+            waiting = IN_FLIGHT.remove(key);
+        }
+        if (bmp == null || waiting == null) return;
+        MAIN.post(() -> {
+            for (ImageView view : waiting) {
+                if (key.equals(view.getTag())) view.setImageBitmap(bmp);
+            }
         });
     }
 
@@ -122,9 +231,20 @@ public final class PosterLoader {
     private static void writeToDisk(Context ctx, String url, byte[] data) {
         File f = diskFile(ctx, url);
         if (f == null) return;
-        try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(data);
-        } catch (Throwable ignored) {}
+        File tmp = new File(f.getPath() + "." + Thread.currentThread().getId() + ".tmp");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(data);
+            }
+            if (!tmp.renameTo(f)) tmp.delete();
+        } catch (Throwable ignored) {
+            tmp.delete();
+        }
+        // Listing the whole folder after every poster is slow; do it now and then
+        synchronized (PosterLoader.class) {
+            if (++writesSinceTrim < 25) return;
+            writesSinceTrim = 0;
+        }
         trimDiskCache(ctx);
     }
 
@@ -181,6 +301,7 @@ public final class PosterLoader {
 
     private static byte[] downloadBytes(String urlString) {
         HttpURLConnection conn = null;
+        boolean reusable = false;
         String current = urlString;
         try {
             for (int hop = 0; hop <= 5; hop++) {
@@ -215,13 +336,14 @@ public final class PosterLoader {
                         out.write(buf, 0, n);
                     }
                 }
+                reusable = true; // fully read: keep the socket for the next poster
                 return out.toByteArray();
             }
             return null;
         } catch (Throwable ignored) {
             return null;
         } finally {
-            if (conn != null) conn.disconnect();
+            if (conn != null && !reusable) conn.disconnect();
         }
     }
 
