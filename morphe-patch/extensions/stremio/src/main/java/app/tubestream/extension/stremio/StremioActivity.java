@@ -1225,6 +1225,7 @@ public final class StremioActivity extends Activity {
 
         // Addon & Imported Nuvio/Xperience Collections rows on Home
         renderHomeAddonCollectionRows();
+        renderCollectionImportHint();
 
         // Addon catalogs (lazy-loaded in batches so addons with 25+ rows stay butter smooth)
         List<CatalogRef> allCatalogs = collectCatalogs("all");
@@ -3639,6 +3640,28 @@ public final class StremioActivity extends Activity {
         });
     }
 
+    /** Xperience keeps collections outside the addon link, so say how to bring them in. */
+    private void renderCollectionImportHint() {
+        if (!getAllCollectionGroups().isEmpty()) return;
+        boolean xperience = false;
+        for (LoadedAddon a : addons) {
+            if (!addonStore.isEnabled(a.manifestUrl)) continue;
+            String who = (a.name + " " + a.manifest.optString("id", "")).toLowerCase(java.util.Locale.US);
+            if (who.contains("xperience")) { xperience = true; break; }
+        }
+        if (!xperience) return;
+        LinearLayout card = settingsCard();
+        card.addView(label("Show your collections", 14, true, textPrimary));
+        TextView msg = label("The Xperience addon link does not include collections. In Xperience, "
+            + "finish step 4 and download collections.json, then import it here.", 12, false, textSecondary);
+        msg.setPadding(0, dp(4), 0, dp(10));
+        card.addView(msg);
+        Button importBtn = primaryRoundedButton("Import collections.json");
+        importBtn.setOnClickListener(v -> showImportCollectionsDialog());
+        card.addView(importBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
+        bodyContainer.addView(card);
+    }
+
     private void renderHomeAddonCollectionRows() {
         List<LibraryStore.AddonCollectionGroup> groups = getAllCollectionGroups();
         groups.sort((a, b) -> Boolean.compare(b.pinToTop, a.pinToTop));
@@ -3872,6 +3895,7 @@ public final class StremioActivity extends Activity {
                 expanded.catalogId = src.catalogId;
                 expanded.type = t;
                 expanded.label = c.optString("name", src.label);
+                expanded.genre = src.genre;
                 out.add(expanded);
             }
             break;
@@ -3879,10 +3903,10 @@ public final class StremioActivity extends Activity {
         if (out.isEmpty()) {
             LibraryStore.CatalogSourceRef m = new LibraryStore.CatalogSourceRef();
             m.addonId = src.addonId; m.addonUrl = addonUrl; m.catalogId = src.catalogId;
-            m.type = "movie"; m.label = src.label;
+            m.type = "movie"; m.label = src.label; m.genre = src.genre;
             LibraryStore.CatalogSourceRef s = new LibraryStore.CatalogSourceRef();
             s.addonId = src.addonId; s.addonUrl = addonUrl; s.catalogId = src.catalogId;
-            s.type = "series"; s.label = src.label;
+            s.type = "series"; s.label = src.label; s.genre = src.genre;
             out.add(m);
             out.add(s);
         }
@@ -3972,6 +3996,8 @@ public final class StremioActivity extends Activity {
                                 ns.catalogId = so.optString("catalogId", so.optString("id", ""));
                                 ns.type = so.optString("type", "all");
                                 ns.label = so.optString("label", so.optString("name", ns.catalogId));
+                                ns.genre = so.optString("genre", "");
+                                if ("none".equalsIgnoreCase(ns.genre)) ns.genre = "";
                                 if (!ns.catalogId.isEmpty()) {
                                     String resolved = resolveAddonUrlForSource(ns, targetUrl);
                                     for (LibraryStore.CatalogSourceRef exp : expandSourceRef(ns, resolved)) {
@@ -4028,7 +4054,8 @@ public final class StremioActivity extends Activity {
                 break;
             }
         }
-        final String displayTitle = title;
+        final String genre = src.genre != null && !src.genre.isEmpty() ? src.genre : null;
+        final String displayTitle = genre != null ? title + " · " + genre : title;
         slot.removeAllViews();
         slot.addView(sectionHeader(displayTitle));
         TextView placeholder = label("Loading...", 12, false, textSecondary);
@@ -4037,7 +4064,7 @@ public final class StremioActivity extends Activity {
         slot.addView(placeholder, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(164)));
 
         safeCatalogExec(() -> {
-            StremioClient.Result<JSONObject> res = client.fetchCatalog(addonUrl, src.type, src.catalogId, null, null);
+            StremioClient.Result<JSONObject> res = client.fetchCatalog(addonUrl, src.type, src.catalogId, genre, null);
             JSONArray metas = (res != null && res.data != null) ? res.data.optJSONArray("metas") : null;
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || !slot.isAttachedToWindow()) return;

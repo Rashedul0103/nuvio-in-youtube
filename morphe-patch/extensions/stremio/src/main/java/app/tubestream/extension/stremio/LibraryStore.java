@@ -50,6 +50,8 @@ public final class LibraryStore {
         public String catalogId;
         public String type;
         public String label;
+        /** Catalog filter such as a streaming service or genre; empty for none. */
+        public String genre;
     }
 
     public static final class AddonCollectionFolder {
@@ -831,6 +833,7 @@ public final class LibraryStore {
                         so.put("catalogId", s.catalogId != null ? s.catalogId : "");
                         so.put("type", s.type != null ? s.type : "movie");
                         so.put("label", s.label != null ? s.label : "");
+                        so.put("genre", s.genre != null ? s.genre : "");
                         sa.put(so);
                     }
                     fo.put("catalogSources", sa);
@@ -995,6 +998,7 @@ public final class LibraryStore {
             shape = firstNonEmpty(bh, "tileShape", "tile_shape", "posterShape", "poster_shape");
         }
         f.tileShape = (shape.isEmpty() ? "LANDSCAPE" : shape).toUpperCase(java.util.Locale.US);
+        if ("WIDE".equals(f.tileShape)) f.tileShape = "LANDSCAPE"; // Nuvio's name for it
         f.coverImageUrl = firstNonEmpty(fo,
             "coverImageUrl", "cover_image_url", "coverImage", "cover_image",
             "coverUrl", "cover_url", "cover",
@@ -1067,6 +1071,8 @@ public final class LibraryStore {
         ref.type = firstNonEmpty(so, "type", "mediaType", "media_type");
         ref.label = firstNonEmpty(so, "label", "name", "title");
         if (ref.type.isEmpty()) ref.type = "all";
+        String genre = firstNonEmpty(so, "genre");
+        ref.genre = "none".equalsIgnoreCase(genre) ? "" : genre;
         return ref;
     }
 
