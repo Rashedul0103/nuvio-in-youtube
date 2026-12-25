@@ -31,7 +31,7 @@ public final class StremioClient {
     private static final int CONNECT_TIMEOUT_MS = 3500;
     private static final int READ_TIMEOUT_MS = 6000;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 5000;
-    private static final int STREAM_READ_TIMEOUT_MS = 12000;
+    private static final int STREAM_READ_TIMEOUT_MS = 30000;
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
@@ -409,22 +409,14 @@ public final class StremioClient {
             for (int i = 0; i < streams.length(); i++) {
                 JSONObject obj = streams.optJSONObject(i);
                 if (obj == null) continue;
-                if (obj.has("infoHash")) {
-                    String hash = obj.optString("infoHash", "").trim();
-                    if (!hash.isEmpty() || !obj.has("url")) {
-                        batch.skippedTorrents++;
-                        batch.skippedNonHttp++;
-                        continue;
-                    }
-                }
-                if (!obj.has("url")) {
-                    batch.skippedExternal++;
-                    batch.skippedNonHttp++;
-                    continue;
-                }
                 String url = obj.optString("url", "").trim();
                 if (!url.startsWith("https://") && !url.startsWith("http://")) {
-                    batch.skippedExternal++;
+                    // Debrid addons may send infoHash with a playable link, so only link-less ones are torrents
+                    if (!obj.optString("infoHash", "").trim().isEmpty() || url.startsWith("magnet:")) {
+                        batch.skippedTorrents++;
+                    } else {
+                        batch.skippedExternal++;
+                    }
                     batch.skippedNonHttp++;
                     continue;
                 }
@@ -439,9 +431,9 @@ public final class StremioClient {
                         headersJson = ph.optJSONObject("request").toString();
                     }
                 }
-                String combinedMeta = title + " " + obj.optString("name", "") + " " + (hints != null ? hints.optString("filename", "") : "");
+                String combinedMeta = title + " " + obj.optString("name", "") + " " + obj.optString("description", "") + " " + (hints != null ? hints.optString("filename", "") : "");
                 long size = hints != null ? hints.optLong("videoSize", 0L) : 0L;
-                if (size <= 0L) size = parseSizeBytesFromText(combinedMeta);
+                if (size < MIN_VIDEO_BYTES) size = parseSizeBytesFromText(combinedMeta);
                 batch.httpStreams.add(new StreamCandidate(
                     addonName,
                     title.replace("\n", " · "),
@@ -771,18 +763,35 @@ public final class StremioClient {
         return sb.toString();
     }
 
+    /** Anything smaller is a bitrate or a subtitle file, not the size of a video. */
+    private static final long MIN_VIDEO_BYTES = 20L * 1024L * 1024L;
+    // Lower-case "b" after M/G means bits, and a trailing "/s" or letter means a speed
+    private static final String SIZE_PATTERN =
+        "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*(GiB|MiB|GB|MB|gb|mb)(?![A-Za-z/])";
+    private static final java.util.regex.Pattern SIZE_MARKED =
+        java.util.regex.Pattern.compile("\uD83D\uDCBE\\s*" + SIZE_PATTERN);
+    private static final java.util.regex.Pattern SIZE_ANY = java.util.regex.Pattern.compile(SIZE_PATTERN);
+
     private static long parseSizeBytesFromText(String text) {
+        // The disk icon marks this file's size; other numbers may describe a whole season pack
+        long marked = firstSize(SIZE_MARKED, text);
+        return marked > 0L ? marked : firstSize(SIZE_ANY, text);
+    }
+
+    private static long firstSize(java.util.regex.Pattern pattern, String text) {
         try {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(\\d+(?:\\.\\d+)?)\\s*(GB|MB|GiB|MiB)", java.util.regex.Pattern.CASE_INSENSITIVE)
-                .matcher(text);
-            if (!m.find()) return 0L;
-            double v = Double.parseDouble(m.group(1));
-            String u = m.group(2).toUpperCase();
-            if (u.startsWith("G")) return (long) (v * 1024L * 1024L * 1024L);
-            return (long) (v * 1024L * 1024L);
+            java.util.regex.Matcher m = pattern.matcher(text);
+            while (m.find()) {
+                String n = m.group(1);
+                n = n.matches("\\d{1,3}(,\\d{3})+(\\.\\d+)?") ? n.replace(",", "") : n.replace(',', '.');
+                double unit = m.group(2).toUpperCase(java.util.Locale.US).startsWith("G")
+                    ? 1024d * 1024d * 1024d : 1024d * 1024d;
+                long bytes = (long) (Double.parseDouble(n) * unit);
+                if (bytes >= MIN_VIDEO_BYTES) return bytes;
+            }
         } catch (Throwable ignored) {
-            return 0L;
+            // unreadable size: show none
         }
+        return 0L;
     }
 }

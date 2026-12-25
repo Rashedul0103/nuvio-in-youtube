@@ -2186,13 +2186,33 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     /** Blocking: call only from the executor. */
     private List<StremioClient.StreamCandidate> fetchStreams(String type, String id) {
         List<StremioClient.StreamCandidate> out = new ArrayList<>();
-        for (String url : addonStore.getManifestUrls()) {
-            if (!addonStore.isEnabled(url)) continue;
-            StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-            if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", type, id)) continue;
-            String addonName = mRes.data.optString("name", "Addon");
-            StremioClient.Result<StremioClient.StreamBatch> res = client.fetchHttpStreams(url, addonName, type, id);
-            if (res.data != null) out.addAll(res.data.httpStreams);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
+        List<java.util.concurrent.Future<List<StremioClient.StreamCandidate>>> pending = new ArrayList<>();
+        try {
+            for (String url : addonStore.getManifestUrls()) {
+                if (!addonStore.isEnabled(url)) continue;
+                pending.add(pool.submit(() -> {
+                    StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
+                    if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", type, id)) {
+                        return Collections.<StremioClient.StreamCandidate>emptyList();
+                    }
+                    StremioClient.Result<StremioClient.StreamBatch> res =
+                        client.fetchHttpStreams(url, mRes.data.optString("name", "Addon"), type, id);
+                    return res.data != null ? res.data.httpStreams
+                        : Collections.<StremioClient.StreamCandidate>emptyList();
+                }));
+            }
+            for (java.util.concurrent.Future<List<StremioClient.StreamCandidate>> f : pending) {
+                try {
+                    out.addAll(f.get());
+                } catch (java.util.concurrent.ExecutionException ignored) {
+                    // one broken addon must not hide the others
+                }
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
         }
         out.sort((a, b) -> qualityRank(b.quality) - qualityRank(a.quality));
         return out;

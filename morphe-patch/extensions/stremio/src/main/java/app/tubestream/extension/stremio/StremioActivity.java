@@ -95,7 +95,7 @@ public final class StremioActivity extends Activity {
     private final ExecutorService tapExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService tapFanoutPool = Executors.newFixedThreadPool(4);
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(2);
-    private final ExecutorService streamFanoutPool = Executors.newFixedThreadPool(6);
+    private final ExecutorService streamFanoutPool = Executors.newCachedThreadPool();
     private final ExecutorService searchExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService searchFanoutPool = Executors.newFixedThreadPool(6);
     private final ExecutorService manifestPool = Executors.newFixedThreadPool(4);
@@ -4579,21 +4579,39 @@ public final class StremioActivity extends Activity {
                 return;
             }
 
-            long deadline = System.currentTimeMillis() + 4500L;
+            // Episode ids differ between addons, so prefer the first addon in the user's order
+            long soft = System.currentTimeMillis() + 4500L;
+            long hard = System.currentTimeMillis() + 15000L;
+            boolean wantVideos = "series".equals(st.type);
+            JSONObject[] answers = new JSONObject[futures.size()];
+            boolean[] finished = new boolean[futures.size()];
+            int finishedCount = 0;
             JSONObject meta = null;
-            for (int i = 0; i < futures.size(); i++) {
-                if (gen != detailsGeneration) break;
-                long rem = Math.max(80L, deadline - System.currentTimeMillis());
+            while (gen == detailsGeneration) {
+                JSONObject best = null;
+                boolean waitingOnEarlier = false;
+                for (int i = 0; i < answers.length && best == null; i++) {
+                    if (!finished[i]) waitingOnEarlier = true;
+                    else if (answers[i] != null && (!wantVideos || hasVideos(answers[i]))) best = answers[i];
+                }
+                long now = System.currentTimeMillis();
+                if (best != null && (!waitingOnEarlier || now >= soft)) { meta = best; break; }
+                long rem = (best != null ? soft : hard) - now;
+                if (finishedCount >= answers.length || rem <= 0L) { meta = best; break; }
                 try {
                     Future<StremioClient.Result<JSONObject>> done = ecs.poll(rem, TimeUnit.MILLISECONDS);
-                    if (done == null) break;
+                    if (done == null) continue;
+                    int idx = futures.indexOf(done);
+                    finished[idx] = true;
+                    finishedCount++;
                     StremioClient.Result<JSONObject> res = done.get();
-                    if (res != null && res.data != null && res.data.optJSONObject("meta") != null) {
-                        meta = res.data.optJSONObject("meta");
-                        break;
-                    }
+                    if (res != null && res.data != null) answers[idx] = res.data.optJSONObject("meta");
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
                 } catch (Throwable ignored) {}
             }
+            for (int i = 0; i < answers.length && meta == null; i++) meta = answers[i];
             for (Future<?> f : futures) {
                 try { f.cancel(true); } catch (Throwable ignored) {}
             }
@@ -4666,7 +4684,11 @@ public final class StremioActivity extends Activity {
                 }
 
                 if ("series".equals(st.type)) {
-                    if (st.selectedVideoId == null) {
+                    if (st.selectedVideoId == null && finalMeta == null && st.metaId.startsWith("tt")) {
+                        st.streamErrors.clear();
+                        st.streamErrors.add("Couldn't load the episode list. Tap Retry sources.");
+                        renderDetailsSources(st);
+                    } else if (st.selectedVideoId == null) {
                         st.selectedVideoId = st.metaId;
                         st.selectedEpisodeLabel = null;
                         st.selectedNextVideoId = null;
@@ -4679,12 +4701,23 @@ public final class StremioActivity extends Activity {
         });
     }
 
+    private static boolean hasVideos(JSONObject meta) {
+        JSONArray videos = meta.optJSONArray("videos");
+        return videos != null && videos.length() > 0;
+    }
+
     private void populateDetailsEpisodesData(DetailsPageState st, JSONArray videos) {
         st.sortedEpisodes.clear();
         Set<Integer> seasonsSet = new HashSet<>();
         for (int i = 0; i < videos.length(); i++) {
             JSONObject o = videos.optJSONObject(i);
             if (o != null) {
+                try {
+                    if (!o.has("episode") && o.has("number")) o.put("episode", o.optInt("number"));
+                    if (o.optString("id", "").isEmpty() && o.has("episode")) {
+                        o.put("id", st.metaId + ":" + o.optInt("season", 1) + ":" + o.optInt("episode"));
+                    }
+                } catch (org.json.JSONException ignored) {}
                 st.sortedEpisodes.add(o);
                 seasonsSet.add(o.optInt("season", 1));
             }
@@ -4823,7 +4856,7 @@ public final class StremioActivity extends Activity {
             int skippedExternalTotal = 0;
             int doneCount = 0;
             boolean hitDeadline = false;
-            long deadline = System.currentTimeMillis() + 15000L;
+            long deadline = System.currentTimeMillis() + 40000L;
 
             for (int i = 0; i < futures.size(); i++) {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen) break;
@@ -4906,7 +4939,7 @@ public final class StremioActivity extends Activity {
     private boolean isTransientStreamError(String err) {
         if (err == null) return false;
         String lower = err.toLowerCase(java.util.Locale.US);
-        return lower.contains("timed out") || lower.contains("unreachable") || lower.contains("http 5");
+        return lower.contains("unreachable") || lower.contains("http 5"); // a timeout already waited 30 s
     }
 
     private void sortStreamCandidates(List<StremioClient.StreamCandidate> list) {
