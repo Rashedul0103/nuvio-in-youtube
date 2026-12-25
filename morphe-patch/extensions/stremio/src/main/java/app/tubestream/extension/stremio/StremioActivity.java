@@ -2912,6 +2912,17 @@ public final class StremioActivity extends Activity {
         layoutCard.addView(divider());
         layoutCard.addView(toggleRow("Auto-rotate hero", "Cycle featured titles automatically on Home",
             libraryStore.getAutoRotateHero(), v -> libraryStore.setAutoRotateHero(v)));
+        layoutCard.addView(divider());
+        layoutCard.addView(spacer(10));
+        layoutCard.addView(label("Inside collections", 13, true, textPrimary));
+        layoutCard.addView(spacer(6));
+        layoutCard.addView(segmentedRow(
+            new String[][]{{"auto", "Auto"}, {"tabs", "Tabs"}, {"rows", "Rows"}},
+            libraryStore.getFolderView(),
+            val -> libraryStore.setFolderView(val)
+        ));
+        layoutCard.addView(spacer(5));
+        layoutCard.addView(label("Auto uses the view saved in each collection.", 11, false, textSecondary));
         bodyContainer.addView(layoutCard);
 
         // Nuvio / Xperience Collections row management
@@ -3980,6 +3991,12 @@ public final class StremioActivity extends Activity {
             return;
         }
 
+        LibraryStore.AddonCollectionGroup group = groupOfFolder(col);
+        if (useTabbedView(col, group)) {
+            renderFolderTabs(listSlot, col, group == null || group.showAllTab);
+            return;
+        }
+
         for (LibraryStore.CatalogSourceRef rawSrc : col.sources) {
             String targetUrl = resolveAddonUrlForSource(rawSrc, col.addonManifestUrl);
             if (targetUrl.isEmpty()) {
@@ -4055,28 +4072,224 @@ public final class StremioActivity extends Activity {
         }
     }
 
-    private void loadSourceCatalogIntoSlot(LinearLayout slot, LibraryStore.CatalogSourceRef src, String addonUrl) {
+    private String sourceTitle(LibraryStore.CatalogSourceRef src, String addonUrl, boolean withAddon) {
         String title = (src.label != null && !src.label.isEmpty())
             ? src.label
             : (("series".equals(src.type) ? "Series" : "Movies") + " · " + src.catalogId);
         // Improve label using matching addon manifest if available
         for (LoadedAddon a : addons) {
-            if (a.manifestUrl.equals(addonUrl)) {
-                JSONArray cats = a.manifest.optJSONArray("catalogs");
-                if (cats != null) {
-                    for (int i = 0; i < cats.length(); i++) {
-                        JSONObject c = cats.optJSONObject(i);
-                        if (c != null && src.catalogId.equals(c.optString("id", "")) && src.type.equals(c.optString("type", ""))) {
-                            title = c.optString("name", title) + " · " + a.name;
-                            break;
-                        }
-                    }
+            if (!a.manifestUrl.equals(addonUrl)) continue;
+            JSONArray cats = a.manifest.optJSONArray("catalogs");
+            for (int i = 0; cats != null && i < cats.length(); i++) {
+                JSONObject c = cats.optJSONObject(i);
+                if (c != null && src.catalogId.equals(c.optString("id", "")) && src.type.equals(c.optString("type", ""))) {
+                    title = c.optString("name", title) + (withAddon ? " · " + a.name : "");
+                    break;
                 }
-                break;
+            }
+            break;
+        }
+        return src.genre != null && !src.genre.isEmpty() ? title + " · " + src.genre : title;
+    }
+
+    // ---- Tabbed collection view ----
+    private static final int FOLDER_PAGE = 30;
+    private final java.util.Map<String, Integer> folderTabChoice = new java.util.HashMap<>();
+
+    private static final class FolderTab {
+        String label;
+        List<JSONObject> items = new ArrayList<>();
+        String error;
+        boolean loading = true;
+    }
+
+    private LibraryStore.AddonCollectionGroup groupOfFolder(LibraryStore.AddonCollectionFolder col) {
+        for (LibraryStore.AddonCollectionGroup g : getAllCollectionGroups()) {
+            for (LibraryStore.AddonCollectionFolder f : g.folders) {
+                if (f == col || (f.id != null && f.id.equals(col.id))) return g;
             }
         }
+        return null;
+    }
+
+    private boolean useTabbedView(LibraryStore.AddonCollectionFolder col, LibraryStore.AddonCollectionGroup group) {
+        for (LibraryStore.CatalogSourceRef src : col.sources) {
+            if (src.catalogId.startsWith("__meta__:")) return false; // these list their catalogs later
+        }
+        String choice = libraryStore.getFolderView();
+        if ("tabs".equals(choice)) return true;
+        if ("rows".equals(choice)) return false;
+        String mode = group != null && group.viewMode != null ? group.viewMode : "";
+        // Nuvio's default is the tabbed grid
+        return !"ROWS".equalsIgnoreCase(mode) && !"FOLLOW_LAYOUT".equalsIgnoreCase(mode);
+    }
+
+    private void renderFolderTabs(LinearLayout parent, LibraryStore.AddonCollectionFolder col, boolean showAll) {
+        List<FolderTab> tabs = new ArrayList<>();
+        List<LibraryStore.CatalogSourceRef> sources = new ArrayList<>();
+        List<String> urls = new ArrayList<>();
+        for (LibraryStore.CatalogSourceRef raw : col.sources) {
+            String url = resolveAddonUrlForSource(raw, col.addonManifestUrl);
+            if (url.isEmpty()) continue;
+            for (LibraryStore.CatalogSourceRef src : expandSourceRef(raw, url)) {
+                sources.add(src);
+                urls.add(url);
+                FolderTab tab = new FolderTab();
+                tab.label = sourceTitle(src, url, false);
+                tabs.add(tab);
+            }
+        }
+        if (tabs.isEmpty()) {
+            parent.addView(label("Enable the addon this collection uses.", 12, false, textSecondary));
+            return;
+        }
+        // Movie and series lists often share a name, so say which is which
+        List<String> names = new ArrayList<>();
+        for (FolderTab tab : tabs) names.add(tab.label);
+        for (int i = 0; i < tabs.size(); i++) {
+            if (java.util.Collections.frequency(names, names.get(i)) > 1) {
+                tabs.get(i).label += "series".equals(sources.get(i).type) ? " · Series" : " · Movies";
+            }
+        }
+
+        final boolean hasAll = showAll && tabs.size() > 1;
+        final int count = tabs.size() + (hasAll ? 1 : 0);
+        final String key = col.id != null ? col.id : col.title;
+        Integer remembered = folderTabChoice.get(key);
+        final int[] selected = {remembered != null && remembered < count ? remembered : 0};
+        final int[] limit = {FOLDER_PAGE};
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setNestedScrollingEnabled(false);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(0, dp(8), 0, dp(12));
+        hsv.addView(bar);
+        parent.addView(hsv);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        parent.addView(content);
+
+        TextView[] chips = new TextView[count];
+        Runnable[] show = new Runnable[1];
+        show[0] = () -> {
+            for (int i = 0; i < count; i++) {
+                boolean on = i == selected[0];
+                chips[i].setTextColor(on ? bgColor : textPrimary);
+                chips[i].setBackground(roundedBg(on ? textPrimary : surfaceColor, 18, 0, 0));
+            }
+            content.removeAllViews();
+            List<JSONObject> items;
+            boolean loading = false;
+            String error = null;
+            if (hasAll && selected[0] == 0) {
+                List<List<JSONObject>> lists = new ArrayList<>();
+                for (FolderTab tab : tabs) {
+                    lists.add(tab.items);
+                    loading |= tab.loading;
+                    if (error == null) error = tab.error;
+                }
+                items = roundRobin(lists);
+            } else {
+                FolderTab tab = tabs.get(selected[0] - (hasAll ? 1 : 0));
+                items = tab.items;
+                loading = tab.loading;
+                error = tab.error;
+            }
+            if (items.isEmpty()) {
+                String message = loading ? "Loading..."
+                    : (error != null ? "Could not load (" + error + ")." : "Nothing here yet.");
+                TextView note = label(message, 12, false, textSecondary);
+                note.setGravity(Gravity.CENTER);
+                content.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(164)));
+                return;
+            }
+            renderPosterGrid(content, items.subList(0, Math.min(limit[0], items.size())), "movie", null);
+            if (items.size() > limit[0]) {
+                Button more = outlineButton("Show more");
+                more.setOnClickListener(v -> {
+                    limit[0] += FOLDER_PAGE;
+                    show[0].run();
+                });
+                content.addView(more, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+            }
+            PosterLoader.scheduleVisibilityCheck();
+        };
+
+        for (int i = 0; i < count; i++) {
+            final int index = i;
+            TextView chip = label(hasAll && i == 0 ? "All" : tabs.get(i - (hasAll ? 1 : 0)).label, 12, true, textPrimary);
+            chip.setPadding(dp(14), dp(9), dp(14), dp(9));
+            chip.setOnClickListener(v -> {
+                if (selected[0] == index) return;
+                selected[0] = index;
+                limit[0] = FOLDER_PAGE;
+                folderTabChoice.put(key, index);
+                show[0].run();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, dp(8), 0);
+            bar.addView(chip, lp);
+            chips[i] = chip;
+        }
+        show[0].run();
+
+        final int[] pending = {tabs.size()};
+        for (int i = 0; i < tabs.size(); i++) {
+            final int tabIndex = i;
+            final FolderTab tab = tabs.get(i);
+            final LibraryStore.CatalogSourceRef src = sources.get(i);
+            final String url = urls.get(i);
+            safeCatalogExec(() -> {
+                String genre = src.genre != null && !src.genre.isEmpty() ? src.genre : null;
+                StremioClient.Result<JSONObject> res = client.fetchCatalog(url, src.type, src.catalogId, genre, null);
+                JSONArray metas = (res != null && res.data != null) ? res.data.optJSONArray("metas") : null;
+                main.post(() -> {
+                    if (isFinishing() || isDestroyed() || !content.isAttachedToWindow()) return;
+                    tab.loading = false;
+                    pending[0]--;
+                    if (metas != null) {
+                        for (JSONObject m : visibleMetas(metas)) {
+                            try {
+                                if (m.optString("type", "").isEmpty()) m.put("type", src.type);
+                            } catch (org.json.JSONException ignored) {}
+                            tab.items.add(m);
+                        }
+                    } else if (res != null) {
+                        tab.error = res.error;
+                    }
+                    // "All" mixes every list, so redraw it once they are in rather than on each one
+                    boolean onAll = hasAll && selected[0] == 0;
+                    if (onAll ? (pending[0] == 0 || content.getChildCount() <= 1 && !tab.items.isEmpty())
+                        : selected[0] - (hasAll ? 1 : 0) == tabIndex) {
+                        show[0].run();
+                    }
+                });
+            });
+        }
+    }
+
+    /** One item from each list in turn, without repeats, like Nuvio's "All" tab. */
+    private static List<JSONObject> roundRobin(List<List<JSONObject>> lists) {
+        List<JSONObject> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        boolean more = true;
+        for (int i = 0; more; i++) {
+            more = false;
+            for (List<JSONObject> list : lists) {
+                if (i >= list.size()) continue;
+                more = true;
+                JSONObject m = list.get(i);
+                if (seen.add(m.optString("type", "") + ":" + m.optString("id", ""))) out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private void loadSourceCatalogIntoSlot(LinearLayout slot, LibraryStore.CatalogSourceRef src, String addonUrl) {
         final String genre = src.genre != null && !src.genre.isEmpty() ? src.genre : null;
-        final String displayTitle = genre != null ? title + " · " + genre : title;
+        final String displayTitle = sourceTitle(src, addonUrl, true);
         slot.removeAllViews();
         slot.addView(sectionHeader(displayTitle));
         TextView placeholder = label("Loading...", 12, false, textSecondary);

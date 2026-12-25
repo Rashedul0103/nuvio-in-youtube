@@ -76,6 +76,7 @@ public final class LibraryStore {
         public String addonManifestUrl;
         public boolean pinToTop;
         public String viewMode; // "TABBED_GRID" | "ROWS" | "FOLLOW_LAYOUT"
+        public boolean showAllTab = true;
         public List<AddonCollectionFolder> folders = new ArrayList<>();
     }
 
@@ -510,6 +511,9 @@ public final class LibraryStore {
     public synchronized void setAutoRotateHero(boolean v) { prefs.edit().putBoolean("pref_auto_rotate_hero", v).apply(); }
     public synchronized boolean getHideWatched() { return prefs.getBoolean("pref_hide_watched", false); }
     public synchronized void setHideWatched(boolean v) { prefs.edit().putBoolean("pref_hide_watched", v).apply(); }
+    /** How collection folders open: "auto" (follow the collection), "tabs" or "rows". */
+    public synchronized String getFolderView() { return prefs.getString("pref_folder_view", "auto"); }
+    public synchronized void setFolderView(String v) { prefs.edit().putString("pref_folder_view", v != null ? v : "auto").apply(); }
     public synchronized boolean getCompactPosters() { return prefs.getBoolean("pref_compact_posters", false); }
     public synchronized void setCompactPosters(boolean v) { prefs.edit().putBoolean("pref_compact_posters", v).apply(); }
     public synchronized boolean getShowPosterTitles() { return prefs.getBoolean("pref_show_poster_titles", true); }
@@ -591,7 +595,7 @@ public final class LibraryStore {
     public synchronized void resetSettings() {
         cachedHiddenCatalogs = new HashSet<>();
         prefs.edit()
-            .remove("pref_theme_mode")
+            .remove("pref_theme_mode").remove("pref_folder_view")
             .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
             .remove("pref_hide_watched").remove("pref_compact_posters")
             .remove("pref_show_poster_titles").remove("pref_show_poster_year")
@@ -627,6 +631,7 @@ public final class LibraryStore {
 
             JSONObject settings = new JSONObject();
             settings.put("themeMode", getThemeMode());
+            settings.put("folderView", getFolderView());
             settings.put("shelfRows", getShelfRows());
             settings.put("autoRotateHero", getAutoRotateHero());
             settings.put("hideWatched", getHideWatched());
@@ -683,6 +688,7 @@ public final class LibraryStore {
             JSONObject settings = root.optJSONObject("settings");
             if (settings != null) {
                 setThemeMode(settings.optString("themeMode", "auto"));
+                setFolderView(settings.optString("folderView", "auto"));
                 setShelfRows(settings.optInt("shelfRows", 1));
                 setAutoRotateHero(settings.optBoolean("autoRotateHero", true));
                 setHideWatched(settings.optBoolean("hideWatched", false));
@@ -773,6 +779,7 @@ public final class LibraryStore {
                 g.addonManifestUrl = go.optString("addonManifestUrl", "");
                 g.pinToTop = go.optBoolean("pinToTop", false);
                 g.viewMode = go.optString("viewMode", "");
+                g.showAllTab = go.optBoolean("showAllTab", true);
                 JSONArray fa = go.optJSONArray("folders");
                 if (fa != null) {
                     for (int j = 0; j < fa.length(); j++) {
@@ -817,6 +824,7 @@ public final class LibraryStore {
                 go.put("addonManifestUrl", g.addonManifestUrl != null ? g.addonManifestUrl : "");
                 go.put("pinToTop", g.pinToTop);
                 go.put("viewMode", g.viewMode != null ? g.viewMode : "");
+                go.put("showAllTab", g.showAllTab);
                 JSONArray fa = new JSONArray();
                 for (AddonCollectionFolder f : g.folders) {
                     JSONObject fo = new JSONObject();
@@ -939,6 +947,7 @@ public final class LibraryStore {
             AddonCollectionGroup g = parseGroupOrFoldersArray(folders, gTitle, fallbackAddonUrl, sourceTag);
             g.pinToTop = obj.optBoolean("pinToTop", obj.optBoolean("pin_to_top", false));
             g.viewMode = firstNonEmpty(obj, "viewMode", "view_mode");
+            g.showAllTab = obj.optBoolean("showAllTab", true);
             String gId = obj.optString("id", "").trim();
             if (!gId.isEmpty()) g.id = gId;
             if (!g.folders.isEmpty()) out.add(g);
@@ -963,6 +972,7 @@ public final class LibraryStore {
             g.addonManifestUrl = fallbackAddonUrl != null ? fallbackAddonUrl : "";
             g.pinToTop = go.optBoolean("pinToTop", go.optBoolean("pin_to_top", false));
             g.viewMode = firstNonEmpty(go, "viewMode", "view_mode");
+            g.showAllTab = go.optBoolean("showAllTab", true);
             for (int j = 0; j < fa.length(); j++) {
                 AddonCollectionFolder f = parseCollectionFolder(fa.optJSONObject(j), g.addonManifestUrl);
                 if (f != null) g.folders.add(f);
