@@ -241,6 +241,9 @@ public final class StremioActivity extends Activity {
                 darkMode = StremioExtension.isDarkMode(this);
             }
 
+            setTheme(darkMode ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+
             if ("amoled".equals(themeMode)) {
                 bgColor = Color.parseColor("#000000");
                 surfaceColor = Color.parseColor("#121212");
@@ -257,6 +260,13 @@ public final class StremioActivity extends Activity {
                 textSecondary = HostUiBridge.resolveTextSecondary(this, darkMode);
                 dividerColor = HostUiBridge.resolveDividerColor(this, darkMode);
                 accentColor = HostUiBridge.resolveAccentRed(this);
+                Integer hostBg = StremioExtension.hostBackgroundColor(this);
+                if (hostBg != null && HostUiBridge.isColorDark(hostBg) == darkMode) {
+                    int lift = darkMode ? Color.WHITE : Color.BLACK;
+                    bgColor = hostBg;
+                    surfaceColor = HostUiBridge.blendTowards(hostBg, lift, 0.07f);
+                    surface2Color = HostUiBridge.blendTowards(hostBg, lift, 0.12f);
+                }
             }
             if (getWindow() != null) {
                 getWindow().setBackgroundDrawable(new ColorDrawable(bgColor));

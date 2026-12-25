@@ -204,7 +204,7 @@ public final class HostUiBridge {
     }
 
     /** Reads a solid color from the active Activity/YouTube/Morphe theme attribute. */
-    private static Integer resolveThemeAttrColor(Context context, int attr) {
+    static Integer resolveThemeAttrColor(Context context, int attr) {
         if (context == null) return null;
         try {
             TypedValue out = new TypedValue();
@@ -223,7 +223,7 @@ public final class HostUiBridge {
         return null;
     }
 
-    private static int blendTowards(int base, int target, float ratio) {
+    static int blendTowards(int base, int target, float ratio) {
         int r = Math.round(Color.red(base) * (1f - ratio) + Color.red(target) * ratio);
         int g = Math.round(Color.green(base) * (1f - ratio) + Color.green(target) * ratio);
         int b = Math.round(Color.blue(base) * (1f - ratio) + Color.blue(target) * ratio);

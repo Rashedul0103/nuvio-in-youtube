@@ -51,6 +51,7 @@ public final class StremioExtension {
     private static final String TAG = "TubeStream";
     private static final String PREF_HOST = "tubestream_host_state";
     private static final String KEY_DARK_MODE = "youtube_dark_mode";
+    private static final String KEY_HOST_BG = "youtube_background_color";
     private static final int MENU_ID_STREMIO = 0x5354524D; // "STRM"
     private static final long OPEN_DEBOUNCE_MS = 700L;
 
@@ -571,8 +572,15 @@ public final class StremioExtension {
             if (context == null) return true;
             lastHostContext = new WeakReference<>(context.getApplicationContext());
             Boolean detected = null;
+            Activity host = findActivity(context);
+            if (host != null) context = host;
 
-            if (context instanceof Activity activity && activity.getWindow() != null) {
+            // The theme YouTube applied to itself, including colors changed by theme patches
+            Integer hostBg = host != null ? readHostThemeBackground(host) : null;
+            if (hostBg != null) detected = HostUiBridge.isColorDark(hostBg);
+
+            if (detected == null && host != null && host.getWindow() != null) {
+                Activity activity = host;
                 Window window = activity.getWindow();
                 View decor = window.getDecorView();
 
@@ -629,6 +637,12 @@ public final class StremioExtension {
                 }
             }
 
+            // Light text means a dark theme, whatever the phone is set to
+            if (detected == null && host != null) {
+                Integer text = HostUiBridge.resolveThemeAttrColor(host, android.R.attr.textColorPrimary);
+                if (text != null) detected = !HostUiBridge.isColorDark(text);
+            }
+
             // 5. Check YouTube's own SharedPreferences appearance keys if present
             if (detected == null) {
                 detected = readYouTubeThemePref(context);
@@ -643,9 +657,37 @@ public final class StremioExtension {
 
             isDark = detected;
             SharedPreferences prefs = context.getSharedPreferences(PREF_HOST, Context.MODE_PRIVATE);
-            prefs.edit().putBoolean(KEY_DARK_MODE, isDark).apply();
+            SharedPreferences.Editor edit = prefs.edit().putBoolean(KEY_DARK_MODE, isDark);
+            if (hostBg != null) edit.putInt(KEY_HOST_BG, hostBg);
+            else if (host != null) edit.remove(KEY_HOST_BG);
+            edit.apply();
         } catch (Throwable ignored) {}
         return isDark;
+    }
+
+    private static Activity findActivity(Context context) {
+        while (context instanceof android.content.ContextWrapper wrapper) {
+            if (context instanceof Activity activity) return activity;
+            context = wrapper.getBaseContext();
+        }
+        return null;
+    }
+
+    private static Integer readHostThemeBackground(Activity activity) {
+        String[] names = {"ytBaseBackground", "ytBrandBackgroundSolid", "ytGeneralBackgroundA"};
+        for (String name : names) {
+            int attr = activity.getResources().getIdentifier(name, "attr", activity.getPackageName());
+            if (attr == 0) continue;
+            Integer color = HostUiBridge.resolveThemeAttrColor(activity, attr);
+            if (color != null && android.graphics.Color.alpha(color) > 200) return color;
+        }
+        return null;
+    }
+
+    /** YouTube's background color as last seen, or null if it could not be read. */
+    static Integer hostBackgroundColor(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREF_HOST, Context.MODE_PRIVATE);
+        return prefs.contains(KEY_HOST_BG) ? prefs.getInt(KEY_HOST_BG, 0) : null;
     }
 
     private static Integer findVisibleChromeBackground(Activity activity) {
