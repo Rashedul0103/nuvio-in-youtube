@@ -61,6 +61,9 @@ public final class LibraryStore {
         public String tileShape; // "LANDSCAPE", "POSTER", "SQUARE"
         public String coverImageUrl;
         public String coverEmoji;
+        public String focusGifUrl; // Nuvio's animated cover
+        public boolean focusGifEnabled = true;
+        public String heroBackdropUrl;
         public String addonManifestUrl;
         public String description;
         public List<CatalogSourceRef> sources = new ArrayList<>();
@@ -823,6 +826,9 @@ public final class LibraryStore {
                     fo.put("tileShape", f.tileShape != null ? f.tileShape : "LANDSCAPE");
                     fo.put("coverImageUrl", f.coverImageUrl != null ? f.coverImageUrl : "");
                     fo.put("coverEmoji", f.coverEmoji != null ? f.coverEmoji : "");
+                    fo.put("focusGifUrl", f.focusGifUrl != null ? f.focusGifUrl : "");
+                    fo.put("focusGifEnabled", f.focusGifEnabled);
+                    fo.put("heroBackdropUrl", f.heroBackdropUrl != null ? f.heroBackdropUrl : "");
                     fo.put("addonManifestUrl", f.addonManifestUrl != null ? f.addonManifestUrl : "");
                     fo.put("description", f.description != null ? f.description : "");
                     JSONArray sa = new JSONArray();
@@ -1011,6 +1017,9 @@ public final class LibraryStore {
             );
         }
         f.coverEmoji = firstNonEmpty(fo, "coverEmoji", "cover_emoji", "emoji");
+        f.focusGifUrl = firstNonEmpty(fo, "focusGifUrl", "focus_gif_url");
+        f.focusGifEnabled = fo.optBoolean("focusGifEnabled", true);
+        f.heroBackdropUrl = firstNonEmpty(fo, "heroBackdropUrl", "hero_backdrop_url");
         f.description = firstNonEmpty(fo, "description");
         f.addonManifestUrl = firstNonEmpty(fo, "addonManifestUrl", "addon_manifest_url", "manifestUrl", "manifest_url");
         if (f.addonManifestUrl.isEmpty()) {

@@ -5,6 +5,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.ImageDecoder;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -22,6 +26,8 @@ import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -55,6 +61,10 @@ public final class PosterLoader {
     private static volatile File cachedDiskDir;
     private static final ExecutorService DISK_POOL = Executors.newFixedThreadPool(2);
     private static final ExecutorService NET_POOL = Executors.newFixedThreadPool(4);
+    private static final ExecutorService ANIM_POOL = Executors.newFixedThreadPool(2);
+    private static final String ANIM_PREFIX = "anim:";
+    private static final int STILL_MAX_BYTES = 3 * 1024 * 1024;
+    private static final int ANIM_MAX_BYTES = 10 * 1024 * 1024;
     private static final Map<String, List<WeakReference<ImageView>>> IN_FLIGHT = new HashMap<>();
     private static final List<PendingItem> PENDING = new ArrayList<>();
     private static volatile boolean checkScheduled = false;
@@ -133,6 +143,57 @@ public final class PosterLoader {
         scheduleVisibilityCheck();
     }
 
+    /**
+     * Plays a GIF or animated WebP once its view is near the screen (Android 9+). The view stays
+     * empty for still images or failures, so lay it over the still cover.
+     */
+    public static void loadAnimated(ImageView target, String url, int maxWidthPx) {
+        if (Build.VERSION.SDK_INT < 28 || target == null || url == null
+            || (!url.startsWith("https://") && !url.startsWith("http://"))) return;
+        String key = ANIM_PREFIX + url;
+        target.setTag(key);
+        synchronized (PENDING) {
+            PENDING.add(new PendingItem(target, url, key, Math.max(120, maxWidthPx), 0));
+        }
+        scheduleVisibilityCheck();
+    }
+
+    private static void fetchAnimated(ImageView target, String url, String key, int reqW) {
+        final Context appCtx = target.getContext().getApplicationContext();
+        final WeakReference<ImageView> ref = new WeakReference<>(target);
+        ANIM_POOL.execute(() -> {
+            if (Build.VERSION.SDK_INT < 28) return;
+            ImageView view = ref.get();
+            if (view == null || !key.equals(view.getTag())) return;
+            try {
+                File f = diskFile(appCtx, url);
+                byte[] raw = f != null && f.exists() ? Files.readAllBytes(f.toPath()) : null;
+                if (raw == null) {
+                    raw = downloadBytes(url, ANIM_MAX_BYTES);
+                    if (raw == null) return;
+                    writeToDisk(appCtx, url, raw);
+                }
+                Drawable d = ImageDecoder.decodeDrawable(
+                    ImageDecoder.createSource(ByteBuffer.wrap(raw)),
+                    (decoder, info, source) -> {
+                        int w = info.getSize().getWidth();
+                        if (w > reqW) {
+                            decoder.setTargetSize(reqW, Math.max(1, info.getSize().getHeight() * reqW / w));
+                        }
+                    });
+                if (!(d instanceof AnimatedImageDrawable)) return;
+                MAIN.post(() -> {
+                    ImageView v = ref.get();
+                    if (v == null || !key.equals(v.getTag())) return;
+                    v.setImageDrawable(d);
+                    ((AnimatedImageDrawable) d).start();
+                });
+            } catch (Throwable ignored) {
+                // the still cover stays visible
+            }
+        });
+    }
+
     /** Call once from the vertical/horizontal scroll containers (debounced automatically). */
     public static void scheduleVisibilityCheck() {
         if (checkScheduled) return;
@@ -185,6 +246,10 @@ public final class PosterLoader {
     }
 
     private static void fetch(ImageView target, String url, String key, int reqW, int cornerRadiusPx) {
+        if (key.startsWith(ANIM_PREFIX)) {
+            fetchAnimated(target, url, key, reqW);
+            return;
+        }
         Bitmap cached = CACHE.get(key);
         if (cached != null) {
             target.setImageBitmap(cached);
@@ -211,7 +276,7 @@ public final class PosterLoader {
             NET_POOL.execute(() -> {
                 Bitmap bmp = null;
                 try {
-                    byte[] raw = downloadBytes(url);
+                    byte[] raw = downloadBytes(url, STILL_MAX_BYTES);
                     if (raw != null) {
                         Bitmap decoded = decodeSampled(raw, reqW);
                         if (decoded != null) {
@@ -417,7 +482,7 @@ public final class PosterLoader {
         }
     }
 
-    private static byte[] downloadBytes(String urlString) {
+    private static byte[] downloadBytes(String urlString, int maxBytes) {
         HttpURLConnection conn = null;
         boolean reusable = false;
         String current = urlString;
@@ -450,7 +515,7 @@ public final class PosterLoader {
                     int total = 0;
                     while ((n = in.read(buf)) != -1) {
                         total += n;
-                        if (total > 3 * 1024 * 1024) return null;
+                        if (total > maxBytes) return null;
                         out.write(buf, 0, n);
                     }
                 }

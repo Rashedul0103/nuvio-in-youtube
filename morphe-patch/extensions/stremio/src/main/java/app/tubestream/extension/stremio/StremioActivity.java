@@ -1053,12 +1053,14 @@ public final class StremioActivity extends Activity {
         bodyContainer.removeAllViews();
 
         boolean isDetails = activeDetails != null;
-        if (topBar != null) topBar.setVisibility(isDetails ? View.GONE : View.VISIBLE);
-        if (topDivider != null) topDivider.setVisibility(isDetails ? View.GONE : View.VISIBLE);
+        // Details and collection pages run edge to edge with their own back button
+        boolean immersive = isDetails || activeAddonCollection != null;
+        if (topBar != null) topBar.setVisibility(immersive ? View.GONE : View.VISIBLE);
+        if (topDivider != null) topDivider.setVisibility(immersive ? View.GONE : View.VISIBLE);
         bodyContainer.setPadding(
-            isDetails ? 0 : dp(12),
-            isDetails ? 0 : dp(10),
-            isDetails ? 0 : dp(12),
+            immersive ? 0 : dp(12),
+            immersive ? 0 : dp(10),
+            immersive ? 0 : dp(12),
             isDetails ? dp(24) : dp(22)
         );
 
@@ -3713,7 +3715,6 @@ public final class StremioActivity extends Activity {
         int cardH = dp(hDp);
         boolean hasCover = f.coverImageUrl != null && !f.coverImageUrl.isEmpty();
         boolean cleanLogoTile = f.hideTitle && hasCover;
-        boolean landscapeLogo = cleanLogoTile && "LANDSCAPE".equals(shape);
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -3722,16 +3723,14 @@ public final class StremioActivity extends Activity {
         wrap.setLayoutParams(lp);
 
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackground(roundedBg(
-            cleanLogoTile && darkMode ? Color.BLACK : surfaceColor, 12, dividerColor, 1
-        ));
+        frame.setBackground(roundedBg(surfaceColor, 12, 0, 0));
+        frame.setClipToOutline(true); // the cover takes the tile's rounded corners
         if (hasCover) {
             ImageView img = new ImageView(this);
-            // Keep streaming/brand logos completely uncropped inside landscape tiles
-            img.setScaleType(landscapeLogo ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER_CROP);
-            if (landscapeLogo) img.setPadding(dp(10), dp(8), dp(10), dp(8));
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
             frame.addView(img, new FrameLayout.LayoutParams(cardW, cardH));
-            PosterLoader.load(img, f.coverImageUrl, Math.min(cardW + dp(48), 460), landscapeLogo ? 0 : dp(12));
+            PosterLoader.load(img, f.coverImageUrl, Math.min(cardW + dp(48), 460));
+            addAnimatedCover(frame, f, cardW, cardH);
         } else if (f.coverEmoji != null && !f.coverEmoji.isEmpty()) {
             TextView emoji = label(f.coverEmoji, 34, false, textPrimary);
             emoji.setGravity(Gravity.CENTER);
@@ -3784,6 +3783,19 @@ public final class StremioActivity extends Activity {
             renderActiveTab();
         });
         return wrap;
+    }
+
+    /** Lays the folder's GIF (or a GIF cover) over the still image. */
+    private void addAnimatedCover(FrameLayout frame, LibraryStore.AddonCollectionFolder f, int w, int h) {
+        String url = f.focusGifEnabled && f.focusGifUrl != null && !f.focusGifUrl.isEmpty()
+            ? f.focusGifUrl : null;
+        if (url == null && f.coverImageUrl != null
+            && f.coverImageUrl.toLowerCase(java.util.Locale.US).contains(".gif")) url = f.coverImageUrl;
+        if (url == null) return;
+        ImageView anim = new ImageView(this);
+        anim.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        frame.addView(anim, new FrameLayout.LayoutParams(w, h));
+        PosterLoader.loadAnimated(anim, url, Math.min(w, 640));
     }
 
     private void loadCollectionCatalogShelf(LinearLayout slot, CatalogRef colRef) {
@@ -3924,44 +3936,43 @@ public final class StremioActivity extends Activity {
     }
 
     private void renderAddonCollectionView(LibraryStore.AddonCollectionFolder col) {
-        Button backBtn = flatButton("← Back", textSecondary);
-        backBtn.setTextSize(12f);
-        backBtn.setOnClickListener(v -> {
-            activeAddonCollection = null;
-            renderActiveTab();
-        });
-        bodyContainer.addView(backBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
-
-        // Hero cover banner for the collection
-        FrameLayout banner = new FrameLayout(this);
-        banner.setBackground(roundedBg(surfaceColor, 14, dividerColor, 1));
-        int bh = dp(140);
-        if (col.coverImageUrl != null && !col.coverImageUrl.isEmpty()) {
+        int heroW = getResources().getDisplayMetrics().widthPixels;
+        int heroH = Math.round(heroW * 9f / 16f);
+        FrameLayout hero = new FrameLayout(this);
+        hero.setBackgroundColor(surfaceColor);
+        String art = col.heroBackdropUrl != null && !col.heroBackdropUrl.isEmpty()
+            ? col.heroBackdropUrl : col.coverImageUrl;
+        boolean hasArt = art != null && !art.isEmpty();
+        if (hasArt) {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            banner.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bh));
-            PosterLoader.load(iv, col.coverImageUrl, 640, dp(14));
+            hero.addView(iv, new FrameLayout.LayoutParams(heroW, heroH));
+            PosterLoader.load(iv, art, Math.min(heroW, 1080));
+            if (art.equals(col.coverImageUrl)) addAnimatedCover(hero, col, heroW, heroH);
         }
-        View scrim = new View(this);
-        scrim.setBackground(new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.TRANSPARENT, Color.argb(215, 0, 0, 0)}
-        ));
-        banner.addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bh));
-        LinearLayout bInfo = new LinearLayout(this);
-        bInfo.setOrientation(LinearLayout.VERTICAL);
-        bInfo.setGravity(Gravity.BOTTOM);
-        bInfo.setPadding(dp(14), dp(12), dp(14), dp(12));
-        bInfo.addView(label(col.title, 20, true, Color.WHITE));
-        int sc = col.sources != null ? col.sources.size() : 0;
-        bInfo.addView(label(sc + (sc == 1 ? " catalog" : " catalogs") + (col.description != null && !col.description.isEmpty() ? " · " + col.description : ""), 11, false, Color.argb(220, 230, 230, 230)));
-        banner.addView(bInfo, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bh));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bh);
-        blp.setMargins(0, dp(4), 0, dp(8));
-        bodyContainer.addView(banner, blp);
+        // Fade the artwork into the page so there is no boxed edge
+        View fade = new View(this);
+        fade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{Color.TRANSPARENT, Color.TRANSPARENT, bgColor}));
+        hero.addView(fade, new FrameLayout.LayoutParams(heroW, heroH));
+
+        View back = HostUiBridge.createOverlayButton(
+            this, HostUiBridge.ICON_BACK, "←", "Back", false, Color.WHITE, v -> onBackPressed()
+        );
+        back.setBackground(roundedBg(Color.argb(120, 0, 0, 0), 20, 0, 0));
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.START);
+        backLp.setMargins(dp(12), dp(12), 0, 0);
+        hero.addView(back, backLp);
+        bodyContainer.addView(hero, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroH));
 
         final LinearLayout listSlot = new LinearLayout(this);
         listSlot.setOrientation(LinearLayout.VERTICAL);
+        listSlot.setPadding(dp(12), 0, dp(12), 0);
+        // Logo artwork already shows the name, so only repeat it when the cover does not
+        if (!col.hideTitle || !hasArt) listSlot.addView(label(col.title, 22, true, textPrimary));
+        if (col.description != null && !col.description.isEmpty()) {
+            listSlot.addView(label(col.description, 12, false, textSecondary));
+        }
         bodyContainer.addView(listSlot);
 
         if (col.sources == null || col.sources.isEmpty()) {
