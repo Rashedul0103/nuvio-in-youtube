@@ -185,12 +185,38 @@ public final class LibraryStore {
     public synchronized void saveProgress(ProgressItem item) {
         if (item == null || item.videoId == null) return;
         Map<String, ProgressItem> map = getProgressMap();
-        if (item.positionMs <= 3000L) map.remove(item.videoId);
-        else {
+        if (item.positionMs <= 3000L) {
+            ProgressItem old = map.get(item.videoId);
+            // Opening a "Next up" episode briefly must not drop it from Continue Watching
+            if (old != null && old.positionMs == 0L) return;
+            map.remove(item.videoId);
+        } else {
             item.updatedAt = System.currentTimeMillis();
             map.put(item.videoId, item);
         }
         saveProgressMap(map);
+    }
+
+    /** Queues the episode after a finished one, at position zero. */
+    public synchronized void saveNextUp(ProgressItem item) {
+        if (item == null || item.videoId == null) return;
+        Map<String, ProgressItem> map = getProgressMap();
+        ProgressItem old = map.get(item.videoId);
+        if (old != null && old.positionMs > 0L) item = old;
+        item.updatedAt = System.currentTimeMillis();
+        map.put(item.videoId, item);
+        saveProgressMap(map);
+    }
+
+    public synchronized long getProgressUpdatedAt(String videoId) {
+        ProgressItem item = getProgressMap().get(videoId);
+        return item != null ? item.updatedAt : 0L;
+    }
+
+    public synchronized void removeProgressOfTitle(String metaId) {
+        if (metaId == null) return;
+        Map<String, ProgressItem> map = getProgressMap();
+        if (map.values().removeIf(p -> metaId.equals(p.metaId))) saveProgressMap(map);
     }
 
     public synchronized long getPositionMs(String videoId) {
@@ -198,10 +224,18 @@ public final class LibraryStore {
         return item != null ? item.positionMs : 0L;
     }
 
+    /** Newest first, one entry per movie or series. */
     public synchronized List<ProgressItem> getContinueWatching() {
-        List<ProgressItem> list = new ArrayList<>(getProgressMap().values());
-        list.sort(Comparator.comparingLong((ProgressItem p) -> p.updatedAt).reversed());
-        return list.size() > 20 ? list.subList(0, 20) : list;
+        List<ProgressItem> all = new ArrayList<>(getProgressMap().values());
+        all.sort(Comparator.comparingLong((ProgressItem p) -> p.updatedAt).reversed());
+        List<ProgressItem> out = new ArrayList<>();
+        Set<String> titles = new HashSet<>();
+        for (ProgressItem p : all) {
+            if (p.positionMs == 0L && isWatched(p.videoId)) continue;
+            if (titles.add(p.metaId)) out.add(p);
+            if (out.size() == 20) break;
+        }
+        return out;
     }
 
     private Map<String, SavedItem> getSavedMap() {
@@ -526,6 +560,9 @@ public final class LibraryStore {
         }
     }
 
+    public synchronized boolean getSkipIntro() { return prefs.getBoolean("pref_skip_intro", true); }
+    public synchronized void setSkipIntro(boolean v) { prefs.edit().putBoolean("pref_skip_intro", v).apply(); }
+
     public synchronized boolean isImportHintOff() { return prefs.getBoolean("pref_import_hint_off", false); }
     public synchronized void turnImportHintOff() { prefs.edit().putBoolean("pref_import_hint_off", true).apply(); }
 
@@ -543,7 +580,7 @@ public final class LibraryStore {
             .remove("pref_sub_size").remove("pref_sub_bg").remove("pref_sub_lang")
             .remove("pref_audio_lang").remove("pref_aspect")
             .remove("pref_sub_color").remove("pref_sub_bold").remove("pref_buffer")
-            .remove("pref_hidden_catalogs").remove("pref_home_order")
+            .remove("pref_hidden_catalogs").remove("pref_home_order").remove("pref_skip_intro")
             .apply();
     }
 
@@ -591,6 +628,7 @@ public final class LibraryStore {
             settings.put("buffer", getBufferMode());
             settings.put("hiddenCatalogs",
                 new JSONArray(getHiddenCatalogsInternal()));
+            settings.put("skipIntro", getSkipIntro());
             settings.put("homeOrder", new JSONArray(getHomeOrder()));
             settings.put("removedRows",
                 new JSONArray(prefs.getStringSet("pref_removed_rows", new HashSet<>())));
@@ -647,6 +685,7 @@ public final class LibraryStore {
                 setAudioLang(settings.optString("audioLang", ""));
                 setAspectMode(settings.optInt("aspect", 0));
                 setBufferMode(settings.optInt("buffer", 1));
+                setSkipIntro(settings.optBoolean("skipIntro", true));
                 JSONArray order = settings.optJSONArray("homeOrder");
                 if (order != null) prefs.edit().putString("pref_home_order", order.toString()).apply();
                 JSONArray removed = settings.optJSONArray("removedRows");

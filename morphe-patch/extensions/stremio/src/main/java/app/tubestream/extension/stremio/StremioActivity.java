@@ -170,6 +170,7 @@ public final class StremioActivity extends Activity {
     private int discoverGeneration = 0;
     private String[] episodeIds;
     private String[] episodeLabels;
+    private boolean[] episodeUnaired;
 
     private LinearLayout topBar;
     private View topDivider;
@@ -206,6 +207,8 @@ public final class StremioActivity extends Activity {
             this.name = manifest.optString("name", "Addon");
         }
     }
+
+    private static final String CONTINUE_ROW = "cw";
 
     private static final class HomeRow {
         final String key;
@@ -1267,7 +1270,9 @@ public final class StremioActivity extends Activity {
         final LinearLayout sectionSlot = new LinearLayout(this);
         sectionSlot.setOrientation(LinearLayout.VERTICAL);
         homeCatalogsSlot.addView(sectionSlot);
-        if (row.group != null) {
+        if (CONTINUE_ROW.equals(row.key)) {
+            renderContinueWatching(sectionSlot, libraryStore.getContinueWatching());
+        } else if (row.group != null) {
             sectionSlot.addView(sectionHeader(row.title));
             renderAddonCollectionFolderRow(sectionSlot, row.group.folders);
         } else if (isCollectionType(row.ref.type)) {
@@ -1281,6 +1286,10 @@ public final class StremioActivity extends Activity {
     private List<HomeRow> homeRows() {
         Map<String, HomeRow> byKey = new java.util.LinkedHashMap<>();
         Set<String> collectionKeys = new java.util.HashSet<>();
+
+        // Listed first and treated like a collection, so it starts at the top
+        collectionKeys.add(CONTINUE_ROW);
+        byKey.put(CONTINUE_ROW, new HomeRow(CONTINUE_ROW, "", "Continue watching", "Unfinished and next episodes", null, null));
 
         List<LibraryStore.AddonCollectionGroup> groups = getAllCollectionGroups();
         groups.sort((x, y) -> Boolean.compare(y.pinToTop, x.pinToTop));
@@ -2122,44 +2131,48 @@ public final class StremioActivity extends Activity {
     }
 
     // ==================== LIBRARY TAB ====================
-    private void renderLibraryTab() {
-        // Continue Watching moved to Library top row with progress bar
-        List<LibraryStore.ProgressItem> cw = libraryStore.getContinueWatching();
-        if (!cw.isEmpty()) {
-            bodyContainer.addView(sectionHeader("Continue watching"));
-            HorizontalScrollView hsv = new HorizontalScrollView(this);
-            hsv.setHorizontalScrollBarEnabled(false);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (LibraryStore.ProgressItem p : cw) {
-                int pct = p.durationMs > 0 ? (int) Math.min(100, (p.positionMs * 100L) / p.durationMs) : 0;
-                JSONObject o = new JSONObject();
-                try {
-                    o.put("id", p.metaId);
-                    o.put("type", p.type);
-                    o.put("name", p.name);
-                    o.put("poster", p.poster);
-                    o.put("releaseInfo", p.episodeLabel != null && !p.episodeLabel.isEmpty() ? p.episodeLabel : pct + "% watched");
-                } catch (Throwable ignored) {}
-                FrameLayout cwCell = new FrameLayout(this);
-                View cwCard = posterCardFromMeta(o, p.type, false, Math.max(4, pct));
-                cwCell.addView(cwCard);
-                TextView dismissBtn = label("×", 13, true, Color.WHITE);
-                dismissBtn.setGravity(Gravity.CENTER);
-                dismissBtn.setBackground(roundedBg(Color.argb(200, 18, 18, 22), 12, 0, 0));
-                final String rmVideoId = p.videoId;
-                dismissBtn.setOnClickListener(v -> {
-                    libraryStore.removeProgress(rmVideoId);
-                    renderActiveTab();
-                });
-                FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.END);
-                dLp.setMargins(0, dp(4), dp(12), 0);
-                cwCell.addView(dismissBtn, dLp);
-                row.addView(cwCell);
-            }
-            hsv.addView(row);
-            bodyContainer.addView(hsv);
+    private void renderContinueWatching(LinearLayout parent, List<LibraryStore.ProgressItem> cw) {
+        if (cw.isEmpty()) return;
+        parent.addView(sectionHeader("Continue watching"));
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (LibraryStore.ProgressItem p : cw) {
+            int pct = p.durationMs > 0 ? (int) Math.min(100, (p.positionMs * 100L) / p.durationMs) : 0;
+            boolean nextUp = p.positionMs == 0L;
+            String episode = p.episodeLabel != null ? p.episodeLabel : "";
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", p.metaId);
+                o.put("type", p.type);
+                o.put("name", p.name);
+                o.put("poster", p.poster);
+                o.put("releaseInfo", nextUp ? "Next: " + episode
+                    : !episode.isEmpty() ? episode : pct + "% watched");
+            } catch (Throwable ignored) {}
+            FrameLayout cell = new FrameLayout(this);
+            cell.addView(posterCardFromMeta(o, p.type, false, nextUp ? 0 : Math.max(4, pct)));
+            TextView dismiss = label("×", 13, true, Color.WHITE);
+            dismiss.setGravity(Gravity.CENTER);
+            dismiss.setBackground(roundedBg(Color.argb(200, 18, 18, 22), 12, 0, 0));
+            dismiss.setContentDescription("Remove " + p.name + " from Continue watching");
+            dismiss.setOnClickListener(v -> {
+                libraryStore.removeProgressOfTitle(p.metaId);
+                renderActiveTab();
+            });
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.END);
+            lp.setMargins(0, dp(4), dp(12), 0);
+            cell.addView(dismiss, lp);
+            row.addView(cell);
         }
+        hsv.addView(row);
+        parent.addView(hsv);
+    }
+
+    private void renderLibraryTab() {
+        List<LibraryStore.ProgressItem> cw = libraryStore.getContinueWatching();
+        renderContinueWatching(bodyContainer, cw);
 
         // Downloads tracker & Wi-Fi only safeguard inside Library tab
         LinearLayout dlHdr = new LinearLayout(this);
@@ -2487,6 +2500,7 @@ public final class StremioActivity extends Activity {
         }
         int savedCount = libraryStore.getSavedCount();
         List<HomeRow> allRows = homeRows();
+        allRows.removeIf(r -> CONTINUE_ROW.equals(r.key));
         int totalCatalogs = allRows.size();
         int visibleCatalogs = 0;
         for (HomeRow r : allRows) {
@@ -2823,6 +2837,7 @@ public final class StremioActivity extends Activity {
             delete.setGravity(Gravity.CENTER);
             delete.setContentDescription("Delete " + item.title);
             delete.setOnClickListener(v -> confirmDeleteRow(item));
+            if (CONTINUE_ROW.equals(item.key)) delete.setVisibility(View.INVISIBLE);
             row.addView(delete, new LinearLayout.LayoutParams(dp(36), dp(48)));
 
             card.addView(row);
@@ -3115,6 +3130,9 @@ public final class StremioActivity extends Activity {
         behCard.addView(divider());
         behCard.addView(toggleRow("Remember watch progress", "Sync Continue Watching resume times",
             libraryStore.getRememberProgress(), v -> libraryStore.setRememberProgress(v)));
+        behCard.addView(divider());
+        behCard.addView(toggleRow("Skip intro & outro button", "Asks IntroDB or AniSkip for times, sending the title's ID",
+            libraryStore.getSkipIntro(), v -> libraryStore.setSkipIntro(v)));
         behCard.addView(divider());
         behCard.addView(toggleRow("Auto-open external player on error", "Launch VLC / MX / mpv if ExoPlayer fails",
             libraryStore.getAutoExternalOnError(), v -> libraryStore.setAutoExternalOnError(v)));
@@ -4375,6 +4393,7 @@ public final class StremioActivity extends Activity {
         String selectedEpisodeLabel;
         String selectedNextVideoId;
         boolean synopsisExpanded = false;
+        String imdbId = "";
         boolean metaLoading = true;
 
         int streamRequestGen = 0;
@@ -4802,6 +4821,7 @@ public final class StremioActivity extends Activity {
                 if (gen != detailsGeneration || activeDetails != st || isFinishing() || isDestroyed()) return;
                 st.metaLoading = false;
                 if (finalMeta != null) {
+                    st.imdbId = finalMeta.optString("imdb_id", "");
                     String newTitle = finalMeta.optString("name", "");
                     if (!newTitle.isEmpty()) st.title = newTitle;
                     String newPoster = finalMeta.optString("poster", "");
@@ -4913,7 +4933,10 @@ public final class StremioActivity extends Activity {
         episodeIds = new String[st.sortedEpisodes.size()];
         episodeLabels = new String[st.sortedEpisodes.size()];
         int resumedIdx = -1;
+        long resumedAt = 0L;
         int firstUnwatchedIdx = -1;
+        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+        episodeUnaired = new boolean[st.sortedEpisodes.size()];
         int firstRegularIdx = -1;
         int firstRegularUnwatchedIdx = -1;
         for (int i = 0; i < st.sortedEpisodes.size(); i++) {
@@ -4922,12 +4945,17 @@ public final class StremioActivity extends Activity {
             int eNum = ep.optInt("episode", i + 1);
             String eid = ep.optString("id", "");
             episodeIds[i] = eid;
+            String released = ep.optString("released", "");
+            episodeUnaired[i] = released.length() >= 10 && released.substring(0, 10).compareTo(today) > 0;
             episodeLabels[i] = "S" + sNum + "E" + eNum + " · " + ep.optString("title", "Episode " + eNum);
             if (sNum > 0 && firstRegularIdx < 0) firstRegularIdx = i;
             if (!eid.isEmpty()) {
                 boolean watched = libraryStore.isWatched(eid);
-                long pos = libraryStore.getPositionMs(eid);
-                if (!watched && pos > 5000L && resumedIdx < 0) resumedIdx = i;
+                long at = libraryStore.getProgressUpdatedAt(eid);
+                if (!watched && at > resumedAt) {
+                    resumedIdx = i;
+                    resumedAt = at;
+                }
                 if (!watched && firstUnwatchedIdx < 0) firstUnwatchedIdx = i;
                 if (sNum > 0 && !watched && firstRegularUnwatchedIdx < 0) firstRegularUnwatchedIdx = i;
             }
@@ -5381,6 +5409,7 @@ public final class StremioActivity extends Activity {
         String vid = (st.selectedVideoId != null && !st.selectedVideoId.isEmpty()) ? st.selectedVideoId : st.metaId;
         intent.putExtra("meta_id", st.metaId);
         intent.putExtra("media_type", st.type);
+        intent.putExtra("imdb_id", st.imdbId);
         intent.putExtra("video_id", vid);
         intent.putExtra("title", st.title);
         intent.putExtra("poster", st.poster);
@@ -5389,6 +5418,7 @@ public final class StremioActivity extends Activity {
         if ("series".equals(st.type) && episodeIds != null) {
             intent.putExtra("episode_ids", episodeIds);
             intent.putExtra("episode_labels", episodeLabels);
+            intent.putExtra("episode_unaired", episodeUnaired);
         }
         intent.putExtra("stream_addon", sc.addonName);
         intent.putExtra("stream_quality", sc.quality);
