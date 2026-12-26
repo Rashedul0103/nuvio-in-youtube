@@ -108,13 +108,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private static final int DRAG_BLOCKED = 3;
 
     // Nuvio OLED cinema palette
-    private static final int NUVIO_DRAWER_BG = Color.argb(242, 13, 15, 20);
+    private static final int NUVIO_DRAWER_BG = Color.argb(247, 13, 15, 20);
     private static final int NUVIO_DRAWER_BORDER = Color.argb(30, 255, 255, 255);
-    private static final int NUVIO_GLASS_BG = Color.argb(145, 16, 18, 24);
-    private static final int NUVIO_GLASS_BORDER = Color.argb(40, 255, 255, 255);
-    private static final int NUVIO_GLASS_BORDER_STRONG = Color.argb(54, 255, 255, 255);
+    private static final int NUVIO_GLASS_BG = Color.argb(199, 16, 18, 24);
+    private static final int NUVIO_GLASS_BORDER = Color.argb(36, 255, 255, 255);
+    private static final int NUVIO_GLASS_BORDER_STRONG = Color.argb(46, 255, 255, 255);
     private static final int NUVIO_SELECTED_ROW = Color.argb(28, 255, 255, 255);
-    private static final int NUVIO_MUTED = Color.rgb(196, 200, 212);
+    private static final int NUVIO_MUTED = Color.rgb(200, 204, 214);
     private static final int NUVIO_INK = Color.rgb(11, 13, 18);
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -407,7 +407,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         topBar.setPadding(dp(18), dp(14), dp(18), dp(22));
         topBar.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.argb(204, 0, 0, 0), Color.argb(88, 0, 0, 0), Color.TRANSPARENT}
+            new int[]{Color.argb(214, 0, 0, 0), Color.argb(108, 0, 0, 0), Color.argb(24, 0, 0, 0), Color.TRANSPARENT}
         ));
         rebuildOverlayBar();
         root.addView(topBar, new FrameLayout.LayoutParams(
@@ -1189,7 +1189,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         bar.setPadding(dp(18), dp(22), dp(18), dp(8));
         bar.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.BOTTOM_TOP,
-            new int[]{Color.argb(230, 0, 0, 0), Color.argb(128, 0, 0, 0), Color.TRANSPARENT}
+            new int[]{Color.argb(235, 0, 0, 0), Color.argb(165, 0, 0, 0), Color.argb(42, 0, 0, 0), Color.TRANSPARENT}
         ));
 
         // Sleek Nuvio 3.5dp white cinema seekbar with circular thumb
@@ -1400,8 +1400,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
         // Nuvio hero Play/Pause button: crisp white circle with dark glyph
         centerPlaySlot = new FrameLayout(this);
-        centerPlaySlot.setBackground(pillBg(Color.argb(244, 255, 255, 255), 32));
-        centerPlaySlot.setElevation(dp(8));
+        centerPlaySlot.setBackground(pillBg(Color.WHITE, 32));
         centerPlaySlot.setContentDescription("Play");
         centerPlaySlot.setOnClickListener(v -> {
             if (player == null) return;
