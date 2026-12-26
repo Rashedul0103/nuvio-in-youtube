@@ -15,12 +15,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Zero-dependency on-device library, collections & Continue Watching store using Android built-in org.json.
+ * Zero-dependency on-device library, addon collections & Continue Watching store using Android built-in org.json.
  */
 public final class LibraryStore {
     private static final String PREF_NAME = "tubestream_library_v2";
     private static final String KEY_SAVED = "saved_items_json";
-    private static final String KEY_COLLECTIONS = "collections_json";
     private static final String KEY_WATCHED = "watched_episodes";
     private static final String KEY_PROGRESS = "continue_watching_json";
     private static final String KEY_IMPORTED_COLLECTIONS = "imported_addon_collections_json";
@@ -34,14 +33,6 @@ public final class LibraryStore {
         public String year;
         public String rating;
         public long savedAt;
-    }
-
-    public static final class CollectionItem {
-        public String id;
-        public String name;
-        public boolean showOnHome;
-        public List<SavedItem> items = new ArrayList<>();
-        public long createdAt;
     }
 
     public static final class CatalogSourceRef {
@@ -106,7 +97,6 @@ public final class LibraryStore {
     private final SharedPreferences prefs;
     private Map<String, SavedItem> cachedSaved;
     private Map<String, ProgressItem> cachedProgress;
-    private List<CollectionItem> cachedCollections;
     private List<AddonCollectionGroup> cachedImportedCollections;
     private Set<String> cachedWatched;
     private List<String> cachedRecentSearches;
@@ -116,6 +106,7 @@ public final class LibraryStore {
     public LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        prefs.edit().remove("collections_json").apply(); // dropped "My Collections" feature
     }
 
     private static String savedKey(String metaId, String type) {
@@ -305,96 +296,6 @@ public final class LibraryStore {
             }
             prefs.edit().putString(KEY_PROGRESS, root.toString()).apply();
         } catch (Throwable ignored) {}
-    }
-
-    public synchronized List<CollectionItem> getCollections() {
-        if (cachedCollections != null) return cachedCollections;
-        List<CollectionItem> out = new ArrayList<>();
-        try {
-            JSONArray arr = new JSONArray(prefs.getString(KEY_COLLECTIONS, "[]"));
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                CollectionItem col = new CollectionItem();
-                col.id = o.optString("id", "");
-                col.name = o.optString("name", "");
-                col.createdAt = o.optLong("createdAt", 0L);
-                JSONArray items = o.optJSONArray("items");
-                if (items != null) {
-                    for (int j = 0; j < items.length(); j++) {
-                        JSONObject io = items.optJSONObject(j);
-                        if (io == null) continue;
-                        SavedItem s = new SavedItem();
-                        s.id = io.optString("id", "");
-                        s.type = io.optString("type", "movie");
-                        s.name = io.optString("name", "");
-                        s.poster = io.optString("poster", "");
-                        s.year = io.optString("year", "");
-                        s.rating = io.optString("rating", "");
-                        s.savedAt = io.optLong("savedAt", 0L);
-                        col.items.add(s);
-                    }
-                }
-                col.showOnHome = o.optBoolean("showOnHome", false);
-                out.add(col);
-            }
-        } catch (Throwable ignored) {}
-        out.sort(Comparator.comparingLong((CollectionItem c) -> c.createdAt).reversed());
-        cachedCollections = out;
-        return out;
-    }
-
-    public synchronized CollectionItem createCollection(String name) {
-        if (name == null || name.trim().isEmpty()) return null;
-        List<CollectionItem> list = getCollections();
-        CollectionItem col = new CollectionItem();
-        col.id = "col-" + System.currentTimeMillis();
-        col.name = name.trim();
-        col.showOnHome = false;
-        col.createdAt = System.currentTimeMillis();
-        list.add(0, col);
-        saveCollections(list);
-        return col;
-    }
-
-    public synchronized void renameCollection(String colId, String newName) {
-        if (colId == null || newName == null || newName.trim().isEmpty()) return;
-        List<CollectionItem> list = getCollections();
-        for (CollectionItem c : list) {
-            if (colId.equals(c.id)) { c.name = newName.trim(); break; }
-        }
-        saveCollections(list);
-    }
-
-    public synchronized void toggleCollectionHome(String colId) {
-        if (colId == null) return;
-        List<CollectionItem> list = getCollections();
-        for (CollectionItem c : list) {
-            if (colId.equals(c.id)) { c.showOnHome = !c.showOnHome; break; }
-        }
-        saveCollections(list);
-    }
-
-    public synchronized void deleteCollection(String colId) {
-        if (colId == null) return;
-        List<CollectionItem> list = getCollections();
-        list.removeIf(c -> colId.equals(c.id));
-        saveCollections(list);
-    }
-
-    public synchronized void toggleInCollection(String colId, SavedItem item) {
-        if (colId == null || item == null || item.id == null) return;
-        List<CollectionItem> list = getCollections();
-        for (CollectionItem c : list) {
-            if (!colId.equals(c.id)) continue;
-            boolean removed = c.items.removeIf(s -> item.id.equals(s.id) && item.type.equals(s.type));
-            if (!removed) {
-                item.savedAt = System.currentTimeMillis();
-                c.items.add(0, item);
-            }
-            break;
-        }
-        saveCollections(list);
     }
 
     public synchronized void clearContinueWatching() {
@@ -592,6 +493,42 @@ public final class LibraryStore {
         prefs.edit().putStringSet("pref_hidden_catalogs", set).apply();
     }
 
+    // ---- Rows on Home: order and deleted rows ----
+
+    public synchronized List<String> getHomeOrder() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("pref_home_order", "[]"));
+            for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i, ""));
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public synchronized void setHomeOrder(List<String> keys) {
+        prefs.edit().putString("pref_home_order", new JSONArray(keys).toString()).apply();
+    }
+
+    /** Rows deleted from an addon are tagged with it, so re-adding the addon restores them. */
+    public synchronized boolean isRowRemoved(String addonTag, String rowKey) {
+        return prefs.getStringSet("pref_removed_rows", new HashSet<>()).contains(addonTag + "|" + rowKey);
+    }
+
+    public synchronized void removeRow(String addonTag, String rowKey) {
+        Set<String> set = new HashSet<>(prefs.getStringSet("pref_removed_rows", new HashSet<>()));
+        set.add(addonTag + "|" + rowKey);
+        prefs.edit().putStringSet("pref_removed_rows", set).apply();
+    }
+
+    public synchronized void restoreRowsOfAddon(String addonTag) {
+        Set<String> set = new HashSet<>(prefs.getStringSet("pref_removed_rows", new HashSet<>()));
+        if (set.removeIf(e -> e.startsWith(addonTag + "|"))) {
+            prefs.edit().putStringSet("pref_removed_rows", set).apply();
+        }
+    }
+
+    public synchronized boolean isImportHintOff() { return prefs.getBoolean("pref_import_hint_off", false); }
+    public synchronized void turnImportHintOff() { prefs.edit().putBoolean("pref_import_hint_off", true).apply(); }
+
     public synchronized void resetSettings() {
         cachedHiddenCatalogs = new HashSet<>();
         prefs.edit()
@@ -606,7 +543,7 @@ public final class LibraryStore {
             .remove("pref_sub_size").remove("pref_sub_bg").remove("pref_sub_lang")
             .remove("pref_audio_lang").remove("pref_aspect")
             .remove("pref_sub_color").remove("pref_sub_bold").remove("pref_buffer")
-            .remove("pref_hidden_catalogs")
+            .remove("pref_hidden_catalogs").remove("pref_home_order")
             .apply();
     }
 
@@ -623,7 +560,6 @@ public final class LibraryStore {
             }
             root.put("addons", addonsArr);
             root.put("saved", new JSONObject(prefs.getString(KEY_SAVED, "{}")));
-            root.put("collections", new JSONArray(prefs.getString(KEY_COLLECTIONS, "[]")));
             root.put("progress", new JSONObject(prefs.getString(KEY_PROGRESS, "{}")));
             JSONArray watchedArr = new JSONArray();
             for (String w : prefs.getStringSet(KEY_WATCHED, new HashSet<>())) watchedArr.put(w);
@@ -655,6 +591,9 @@ public final class LibraryStore {
             settings.put("buffer", getBufferMode());
             settings.put("hiddenCatalogs",
                 new JSONArray(getHiddenCatalogsInternal()));
+            settings.put("homeOrder", new JSONArray(getHomeOrder()));
+            settings.put("removedRows",
+                new JSONArray(prefs.getStringSet("pref_removed_rows", new HashSet<>())));
             root.put("settings", settings);
             return root.toString(2);
         } catch (Throwable t) {
@@ -668,7 +607,6 @@ public final class LibraryStore {
             JSONObject root = new JSONObject(rawJson);
             SharedPreferences.Editor ed = prefs.edit();
             if (root.has("saved")) ed.putString(KEY_SAVED, root.getJSONObject("saved").toString());
-            if (root.has("collections")) ed.putString(KEY_COLLECTIONS, root.getJSONArray("collections").toString());
             if (root.has("progress")) ed.putString(KEY_PROGRESS, root.getJSONObject("progress").toString());
             if (root.has("watched")) {
                 JSONArray wArr = root.getJSONArray("watched");
@@ -682,7 +620,6 @@ public final class LibraryStore {
             ed.apply();
             cachedSaved = null;
             cachedProgress = null;
-            cachedCollections = null;
             cachedWatched = null;
 
             JSONObject settings = root.optJSONObject("settings");
@@ -710,6 +647,14 @@ public final class LibraryStore {
                 setAudioLang(settings.optString("audioLang", ""));
                 setAspectMode(settings.optInt("aspect", 0));
                 setBufferMode(settings.optInt("buffer", 1));
+                JSONArray order = settings.optJSONArray("homeOrder");
+                if (order != null) prefs.edit().putString("pref_home_order", order.toString()).apply();
+                JSONArray removed = settings.optJSONArray("removedRows");
+                if (removed != null) {
+                    Set<String> rows = new HashSet<>();
+                    for (int i = 0; i < removed.length(); i++) rows.add(removed.optString(i, ""));
+                    prefs.edit().putStringSet("pref_removed_rows", rows).apply();
+                }
                 JSONArray hidden = settings.optJSONArray("hiddenCatalogs");
                 if (hidden != null) {
                     Set<String> keys = new HashSet<>();
@@ -732,35 +677,6 @@ public final class LibraryStore {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    private void saveCollections(List<CollectionItem> list) {
-        cachedCollections = list;
-        try {
-            JSONArray arr = new JSONArray();
-            for (CollectionItem c : list) {
-                JSONObject o = new JSONObject();
-                o.put("id", c.id);
-                o.put("name", c.name);
-                o.put("showOnHome", c.showOnHome);
-                o.put("createdAt", c.createdAt);
-                JSONArray items = new JSONArray();
-                for (SavedItem s : c.items) {
-                    JSONObject io = new JSONObject();
-                    io.put("id", s.id);
-                    io.put("type", s.type);
-                    io.put("name", s.name);
-                    io.put("poster", s.poster);
-                    io.put("year", s.year);
-                    io.put("rating", s.rating);
-                    io.put("savedAt", s.savedAt);
-                    items.put(io);
-                }
-                o.put("items", items);
-                arr.put(o);
-            }
-            prefs.edit().putString(KEY_COLLECTIONS, arr.toString()).apply();
-        } catch (Throwable ignored) {}
     }
 
     // ==================== TUBESTREAM / ADDON COLLECTIONS ====================

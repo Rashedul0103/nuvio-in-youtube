@@ -82,6 +82,8 @@ public final class StremioActivity extends Activity {
     private static final int REQ_EXPORT_BACKUP = 4101;
     private static final int REQ_IMPORT_BACKUP = 4102;
     private static final int REQ_IMPORT_COLLECTIONS = 4103;
+    private String homeHeroRowKey = "";
+    private boolean draggingRow;
     private static final int MAX_BACKUP_BYTES = 4 * 1024 * 1024;
     private static final int HOME_INITIAL_CATALOGS = 6;
     private static final int HOME_BATCH_CATALOGS = 5;
@@ -120,7 +122,7 @@ public final class StremioActivity extends Activity {
 
     private final List<LoadedAddon> addons = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<LibraryStore.AddonCollectionGroup> addonCollectionGroups = new java.util.concurrent.CopyOnWriteArrayList<>();
-    private final List<CatalogRef> homePendingCatalogs = new ArrayList<>();
+    private final List<HomeRow> homePendingRows = new ArrayList<>();
     private LinearLayout homeCatalogsSlot;
     private TextView homeLoadMoreBtn;
     private boolean homeAppendingBatch = false;
@@ -140,7 +142,6 @@ public final class StremioActivity extends Activity {
     private String discoverSort = "featured";
     private int discoverCatalogIdx = 0;
     private String lastSearchQuery = "";
-    private String activeCollectionId = null;
     private LibraryStore.AddonCollectionFolder activeAddonCollection = null;
     private DetailsPageState activeDetails = null;
     private int detailsGeneration = 0;
@@ -155,7 +156,7 @@ public final class StremioActivity extends Activity {
     private final Runnable downloadsPollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!"library".equals(activeTab) || activeCollectionId != null || activeDetails != null || isFinishing() || isDestroyed()) {
+            if (!"library".equals(activeTab) || activeDetails != null || isFinishing() || isDestroyed()) {
                 return;
             }
             if (refreshLibraryDownloads()) {
@@ -203,6 +204,25 @@ public final class StremioActivity extends Activity {
             this.manifestUrl = manifestUrl;
             this.manifest = manifest;
             this.name = manifest.optString("name", "Addon");
+        }
+    }
+
+    private static final class HomeRow {
+        final String key;
+        final String addonTag;
+        final String title;
+        final String subtitle;
+        final CatalogRef ref;                              // null for a collection group
+        final LibraryStore.AddonCollectionGroup group;     // null for a catalog
+
+        HomeRow(String key, String addonTag, String title, String subtitle,
+                CatalogRef ref, LibraryStore.AddonCollectionGroup group) {
+            this.key = key;
+            this.addonTag = addonTag;
+            this.title = title;
+            this.subtitle = subtitle;
+            this.ref = ref;
+            this.group = group;
         }
     }
 
@@ -428,11 +448,6 @@ public final class StremioActivity extends Activity {
         }
         if ("settings".equals(activeTab) && settingsPage != null) {
             settingsPage = null;
-            renderActiveTab();
-            return;
-        }
-        if (activeCollectionId != null) {
-            activeCollectionId = null;
             renderActiveTab();
             return;
         }
@@ -689,7 +704,6 @@ public final class StremioActivity extends Activity {
         activeAddonCollection = null;
         settingsPage = null;
         if (!"library".equals(tab)) {
-            activeCollectionId = null;
             main.removeCallbacks(downloadsPollRunnable);
         }
         main.removeCallbacks(heroAutoAdvance);
@@ -751,7 +765,7 @@ public final class StremioActivity extends Activity {
 
             final String target = tab[0];
             cell.setOnClickListener(v -> {
-                if (target.equals(activeTab) && activeDetails == null && activeAddonCollection == null && settingsPage == null && activeCollectionId == null) {
+                if (target.equals(activeTab) && activeDetails == null && activeAddonCollection == null && settingsPage == null) {
                     mainScroll.smoothScrollTo(0, 0);
                 } else {
                     switchTab(target);
@@ -1030,7 +1044,7 @@ public final class StremioActivity extends Activity {
             return "details|" + activeDetails.type + "|" + activeDetails.metaId;
         }
         String ac = activeAddonCollection != null ? activeAddonCollection.id : "";
-        return activeTab + "|" + settingsPage + "|" + activeCollectionId + "|" + ac;
+        return activeTab + "|" + settingsPage + "|" + ac;
     }
 
     /** Scrolls back once late-loading content is tall enough, unless the user takes over. */
@@ -1083,7 +1097,7 @@ public final class StremioActivity extends Activity {
                 renderSearchTab();
                 break;
             case "library":
-                headerTitle.setText(activeCollectionId == null ? "Library" : "Collection");
+                headerTitle.setText("Library");
                 renderLibraryTab();
                 break;
             case "settings":
@@ -1164,7 +1178,7 @@ public final class StremioActivity extends Activity {
 
             String[][] steps = {
                 {"1", "Load Cinemeta or paste a manifest.json URL"},
-                {"2", "Browse Home, Search & Library collections"},
+                {"2", "Browse Home, Search & your Library"},
                 {"3", "Stream HTTP/debrid links in ExoPlayer or VLC / MX"}
             };
             for (int i = 0; i < steps.length; i++) {
@@ -1189,7 +1203,7 @@ public final class StremioActivity extends Activity {
             return;
         }
 
-        if (collectCatalogs("all").isEmpty()) {
+        if (collectCatalogs("all").isEmpty() && getAllCollectionGroups().isEmpty()) {
             LinearLayout disabledCard = settingsCard();
             disabledCard.addView(label("No enabled catalog addons", 15, true, textPrimary));
             TextView msg = label("Enable or add a Stremio catalog addon in Settings to populate Home.", 12, false, textSecondary);
@@ -1215,79 +1229,98 @@ public final class StremioActivity extends Activity {
         bodyContainer.addView(heroSlot, heroLp);
         if (!heroItems.isEmpty()) renderHeroCard();
 
-        // Pinned Nuvio collections on Home (Continue Watching lives in Library top row)
-        for (LibraryStore.CollectionItem col : libraryStore.getCollections()) {
-            if (!col.showOnHome || col.items.isEmpty()) continue;
-            bodyContainer.addView(sectionHeader(col.name));
-            List<JSONObject> colMetas = new ArrayList<>();
-            for (LibraryStore.SavedItem si : col.items) {
-                try {
-                    JSONObject o = new JSONObject();
-                    o.put("id", si.id);
-                    o.put("type", si.type);
-                    o.put("name", si.name);
-                    o.put("poster", si.poster);
-                    o.put("releaseInfo", si.year != null ? si.year : "");
-                    o.put("imdbRating", si.rating != null ? si.rating.replace("IMDb ", "") : "");
-                    colMetas.add(o);
-                } catch (Throwable ignored) {}
-            }
-            renderShelfItems(bodyContainer, colMetas, "movie");
-        }
-
-        // Addon & Imported Nuvio/Xperience Collections rows on Home
-        renderHomeAddonCollectionRows();
         renderCollectionImportHint();
 
-        // Addon catalogs (lazy-loaded in batches so addons with 25+ rows stay butter smooth)
-        List<CatalogRef> allCatalogs = collectCatalogs("all");
-        List<CatalogRef> collectionCatalogs = new ArrayList<>();
-        List<CatalogRef> catalogs = new ArrayList<>();
-        for (CatalogRef ref : allCatalogs) {
-            if (libraryStore.isCatalogHidden(catalogKey(ref))) continue;
-            if (isCollectionType(ref.type)) {
-                collectionCatalogs.add(ref);
-            } else if (ref.showInHome) {
-                catalogs.add(ref);
-            }
-        }
-
-        for (CatalogRef colRef : collectionCatalogs) {
-            final LinearLayout colSlot = new LinearLayout(this);
-            colSlot.setOrientation(LinearLayout.VERTICAL);
-            bodyContainer.addView(colSlot);
-            loadCollectionCatalogShelf(colSlot, colRef);
-        }
-
-        homePendingCatalogs.clear();
+        // Collections and catalogs in one user-ordered list, loaded in batches
+        homePendingRows.clear();
         homeCatalogsSlot = new LinearLayout(this);
         homeCatalogsSlot.setOrientation(LinearLayout.VERTICAL);
         bodyContainer.addView(homeCatalogsSlot);
         homeLoadMoreBtn = null;
 
-        if (catalogs.isEmpty() && collectionCatalogs.isEmpty() && getAllCollectionGroups().isEmpty()) {
+        List<HomeRow> rows = homeRows();
+        rows.removeIf(r -> libraryStore.isCatalogHidden(r.key));
+        HomeRow heroRow = null;
+        for (HomeRow r : rows) {
+            if (r.ref != null && !isCollectionType(r.ref.type)) { heroRow = r; break; }
+        }
+        homeHeroRowKey = heroRow != null ? heroRow.key : "";
+        if (rows.isEmpty()) {
             heroItems.clear();
             heroSlot.removeAllViews();
-            bodyContainer.addView(label("All Home catalogs are hidden. Turn some on in Settings → Home.", 12, false, textSecondary));
+            if (!addons.isEmpty()) {
+                bodyContainer.addView(label("No rows to show. Turn some on in Settings → Home.", 12, false, textSecondary));
+            }
             return;
         }
 
-        int initialCount = Math.min(catalogs.size(), HOME_INITIAL_CATALOGS);
-        for (int i = 0; i < initialCount; i++) {
-            appendHomeCatalogShelf(catalogs.get(i), i == 0);
-        }
-        if (catalogs.size() > initialCount) {
-            homePendingCatalogs.addAll(catalogs.subList(initialCount, catalogs.size()));
+        int initialCount = Math.min(rows.size(), HOME_INITIAL_CATALOGS);
+        for (int i = 0; i < initialCount; i++) appendHomeRow(rows.get(i));
+        if (rows.size() > initialCount) {
+            homePendingRows.addAll(rows.subList(initialCount, rows.size()));
             renderHomeLoadMoreControl();
         }
     }
 
-    private void appendHomeCatalogShelf(CatalogRef ref, boolean seedHero) {
+    private void appendHomeRow(HomeRow row) {
         if (homeCatalogsSlot == null) return;
         final LinearLayout sectionSlot = new LinearLayout(this);
         sectionSlot.setOrientation(LinearLayout.VERTICAL);
         homeCatalogsSlot.addView(sectionSlot);
-        loadHomeCatalogShelf(sectionSlot, ref, seedHero);
+        if (row.group != null) {
+            sectionSlot.addView(sectionHeader(row.title));
+            renderAddonCollectionFolderRow(sectionSlot, row.group.folders);
+        } else if (isCollectionType(row.ref.type)) {
+            loadCollectionCatalogShelf(sectionSlot, row.ref);
+        } else {
+            loadHomeCatalogShelf(sectionSlot, row.ref, row.key.equals(homeHeroRowKey));
+        }
+    }
+
+    /** Every row that can appear on Home, in the user's order. Deleted rows are left out. */
+    private List<HomeRow> homeRows() {
+        Map<String, HomeRow> byKey = new java.util.LinkedHashMap<>();
+        Set<String> collectionKeys = new java.util.HashSet<>();
+
+        List<LibraryStore.AddonCollectionGroup> groups = getAllCollectionGroups();
+        groups.sort((x, y) -> Boolean.compare(y.pinToTop, x.pinToTop));
+        for (LibraryStore.AddonCollectionGroup g : groups) {
+            if (g.folders.isEmpty()) continue;
+            boolean imported = "imported".equals(g.source);
+            String url = g.addonManifestUrl != null ? g.addonManifestUrl : "";
+            String key = "g:" + Integer.toHexString((g.source + "|" + url + "|" + g.id).hashCode());
+            String tag = addonTag(url);
+            if (!imported && libraryStore.isRowRemoved(tag, key)) continue;
+            collectionKeys.add(key);
+            byKey.put(key, new HomeRow(key, tag, g.title,
+                "Collection · " + g.folders.size() + (g.folders.size() == 1 ? " cover" : " covers"), null, g));
+        }
+
+        List<CatalogRef> catalogs = collectCatalogs("all");
+        for (boolean collectionPass : new boolean[]{true, false}) {
+            for (CatalogRef ref : catalogs) {
+                boolean isCollection = isCollectionType(ref.type);
+                // Catalogs the addon hides from Home only appear inside its collections
+                if (isCollection != collectionPass || (!isCollection && !ref.showInHome)) continue;
+                String key = catalogKey(ref);
+                String tag = addonTag(ref.addon.manifestUrl);
+                if (libraryStore.isRowRemoved(tag, key)) continue;
+                if (isCollection) collectionKeys.add(key);
+                byKey.put(key, new HomeRow(key, tag, ref.label,
+                    isCollection ? "Collection · " + ref.addon.name : ref.addon.name, ref, null));
+            }
+        }
+
+        List<HomeRow> out = new ArrayList<>();
+        for (String key : HomeRowOrder.apply(libraryStore.getHomeOrder(),
+                new ArrayList<>(byKey.keySet()), collectionKeys)) {
+            out.add(byKey.get(key));
+        }
+        return out;
+    }
+
+    private static String addonTag(String manifestUrl) {
+        return Integer.toHexString(manifestUrl.hashCode());
     }
 
     private void renderHomeLoadMoreControl() {
@@ -1295,8 +1328,8 @@ public final class StremioActivity extends Activity {
             vg.removeView(homeLoadMoreBtn);
             homeLoadMoreBtn = null;
         }
-        if (homePendingCatalogs.isEmpty() || homeCatalogsSlot == null) return;
-        TextView more = label("Load more rows (" + homePendingCatalogs.size() + " remaining)", 12, true, textPrimary);
+        if (homePendingRows.isEmpty() || homeCatalogsSlot == null) return;
+        TextView more = label("Load more rows (" + homePendingRows.size() + " remaining)", 12, true, textPrimary);
         more.setGravity(Gravity.CENTER);
         more.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
         more.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -1309,7 +1342,7 @@ public final class StremioActivity extends Activity {
 
     private void maybeAppendMoreHomeCatalogs() {
         if (homeAppendingBatch || !"home".equals(activeTab) || activeAddonCollection != null) return;
-        if (homePendingCatalogs.isEmpty() || mainScroll == null) return;
+        if (homePendingRows.isEmpty() || mainScroll == null) return;
         View child = mainScroll.getChildAt(0);
         if (child == null) return;
         int distToBottom = child.getHeight() - (mainScroll.getScrollY() + mainScroll.getHeight());
@@ -1319,17 +1352,17 @@ public final class StremioActivity extends Activity {
     }
 
     private void appendNextHomeCatalogBatch() {
-        if (homeAppendingBatch || homePendingCatalogs.isEmpty() || homeCatalogsSlot == null) return;
+        if (homeAppendingBatch || homePendingRows.isEmpty() || homeCatalogsSlot == null) return;
         homeAppendingBatch = true;
         try {
             if (homeLoadMoreBtn != null && homeLoadMoreBtn.getParent() instanceof ViewGroup vg) {
                 vg.removeView(homeLoadMoreBtn);
                 homeLoadMoreBtn = null;
             }
-            int take = Math.min(HOME_BATCH_CATALOGS, homePendingCatalogs.size());
-            List<CatalogRef> batch = new ArrayList<>(homePendingCatalogs.subList(0, take));
-            homePendingCatalogs.subList(0, take).clear();
-            for (CatalogRef ref : batch) appendHomeCatalogShelf(ref, false);
+            int take = Math.min(HOME_BATCH_CATALOGS, homePendingRows.size());
+            List<HomeRow> batch = new ArrayList<>(homePendingRows.subList(0, take));
+            homePendingRows.subList(0, take).clear();
+            for (HomeRow row : batch) appendHomeRow(row);
             renderHomeLoadMoreControl();
             PosterLoader.scheduleVisibilityCheck();
         } finally {
@@ -2090,11 +2123,6 @@ public final class StremioActivity extends Activity {
 
     // ==================== LIBRARY TAB ====================
     private void renderLibraryTab() {
-        if (activeCollectionId != null) {
-            renderCollectionDetailView(activeCollectionId);
-            return;
-        }
-
         // Continue Watching moved to Library top row with progress bar
         List<LibraryStore.ProgressItem> cw = libraryStore.getContinueWatching();
         if (!cw.isEmpty()) {
@@ -2164,113 +2192,6 @@ public final class StremioActivity extends Activity {
         main.removeCallbacks(downloadsPollRunnable);
         if (refreshLibraryDownloads()) {
             main.postDelayed(downloadsPollRunnable, 1500L);
-        }
-
-        // Imported & Addon Collections (one cover -> multiple catalogs)
-        List<LibraryStore.AddonCollectionGroup> allColGroups = getAllCollectionGroups();
-        LinearLayout addonColHdr = new LinearLayout(this);
-        addonColHdr.setOrientation(LinearLayout.HORIZONTAL);
-        addonColHdr.setGravity(Gravity.CENTER_VERTICAL);
-        addonColHdr.setPadding(0, dp(14), 0, dp(7));
-        addonColHdr.addView(label("Addon Collections", 14, true, textPrimary),
-            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button importColsBtn = flatButton("+ Import JSON", accentColor);
-        importColsBtn.setTextSize(12f);
-        importColsBtn.setOnClickListener(v -> showImportCollectionsDialog());
-        addonColHdr.addView(importColsBtn);
-        bodyContainer.addView(addonColHdr);
-
-        if (allColGroups.isEmpty()) {
-            bodyContainer.addView(label("Import a collections JSON (link or file) to browse grouped catalog covers.", 12, false, textSecondary));
-        } else {
-            for (LibraryStore.AddonCollectionGroup grp : allColGroups) {
-                LinearLayout gRow = new LinearLayout(this);
-                gRow.setOrientation(LinearLayout.HORIZONTAL);
-                gRow.setGravity(Gravity.CENTER_VERTICAL);
-                gRow.setPadding(0, dp(4), 0, dp(4));
-                gRow.addView(label(grp.title + " (" + grp.folders.size() + ")", 12, true, textSecondary),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if ("imported".equals(grp.source)) {
-                    final String rmId = grp.id;
-                    Button rmBtn = flatButton("Remove", textSecondary);
-                    rmBtn.setTextSize(11f);
-                    rmBtn.setOnClickListener(v -> {
-                        libraryStore.removeImportedCollectionGroup(rmId);
-                        renderActiveTab();
-                    });
-                    gRow.addView(rmBtn);
-                }
-                bodyContainer.addView(gRow);
-                renderAddonCollectionFolderRow(bodyContainer, grp.folders);
-            }
-        }
-
-        // Personal saved collections section with inline + New creator
-        bodyContainer.addView(sectionHeader("My Collections"));
-        LinearLayout newColRow = new LinearLayout(this);
-        newColRow.setOrientation(LinearLayout.HORIZONTAL);
-        newColRow.setGravity(Gravity.CENTER_VERTICAL);
-        newColRow.setPadding(0, 0, 0, dp(8));
-
-        EditText colInput = new EditText(this);
-        colInput.setHint("New collection name...");
-        colInput.setSingleLine(true);
-        colInput.setTextSize(13f);
-        colInput.setTextColor(textPrimary);
-        colInput.setHintTextColor(textSecondary);
-        colInput.setBackground(roundedBg(surfaceColor, 10, dividerColor, 1));
-        colInput.setPadding(dp(12), dp(8), dp(12), dp(8));
-        newColRow.addView(colInput, new LinearLayout.LayoutParams(0, dp(38), 1f));
-
-        Button createColBtn = primaryRoundedButton("+ New");
-        createColBtn.setTextSize(12f);
-        createColBtn.setOnClickListener(v -> {
-            String name = colInput.getText().toString().trim();
-            if (!name.isEmpty()) {
-                libraryStore.createCollection(name);
-                renderActiveTab();
-            }
-        });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
-        cLp.setMargins(dp(8), 0, 0, 0);
-        newColRow.addView(createColBtn, cLp);
-        bodyContainer.addView(newColRow);
-
-        List<LibraryStore.CollectionItem> cols = libraryStore.getCollections();
-        if (cols.isEmpty()) {
-            bodyContainer.addView(label("Group saved movies & series into custom collections.", 12, false, textSecondary));
-        } else {
-            HorizontalScrollView colHsv = new HorizontalScrollView(this);
-            colHsv.setHorizontalScrollBarEnabled(false);
-            LinearLayout colRow = new LinearLayout(this);
-            colRow.setOrientation(LinearLayout.HORIZONTAL);
-            for (LibraryStore.CollectionItem col : cols) {
-                LinearLayout card = new LinearLayout(this);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setBackground(roundedBg(surfaceColor, 12, dividerColor, 1));
-                card.setPadding(dp(12), dp(10), dp(12), dp(10));
-                HostUiBridge.applyHostRipple(card);
-
-                TextView cTitle = label(col.name, 13, true, textPrimary);
-                cTitle.setSingleLine(true);
-                cTitle.setEllipsize(TextUtils.TruncateAt.END);
-                card.addView(cTitle);
-
-                String meta = col.items.size() + (col.items.size() == 1 ? " title" : " titles")
-                    + (col.showOnHome ? " · On Home" : "");
-                card.addView(label(meta, 11, false, col.showOnHome ? accentColor : textSecondary));
-
-                final String colId = col.id;
-                card.setOnClickListener(v -> {
-                    activeCollectionId = colId;
-                    renderActiveTab();
-                });
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(156), ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.setMargins(0, 0, dp(8), 0);
-                colRow.addView(card, lp);
-            }
-            colHsv.addView(colRow);
-            bodyContainer.addView(colHsv);
         }
 
         // Saved Library 3-column grid with sort controls
@@ -2490,133 +2411,6 @@ public final class StremioActivity extends Activity {
         return String.format(java.util.Locale.US, "%.1f MB", mb);
     }
 
-    private void renderCollectionDetailView(String colId) {
-        LibraryStore.CollectionItem targetCol = null;
-        for (LibraryStore.CollectionItem c : libraryStore.getCollections()) {
-            if (colId.equals(c.id)) { targetCol = c; break; }
-        }
-        if (targetCol == null) {
-            activeCollectionId = null;
-            renderLibraryTab();
-            return;
-        }
-        final LibraryStore.CollectionItem col = targetCol;
-
-        Button backBtn = flatButton("← All Library", textSecondary);
-        backBtn.setTextSize(12f);
-        backBtn.setOnClickListener(v -> {
-            activeCollectionId = null;
-            renderActiveTab();
-        });
-        bodyContainer.addView(backBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
-
-        bodyContainer.addView(label(col.name, 19, true, textPrimary));
-
-        // Rename / Show on Home / Delete action bar
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(0, dp(8), 0, dp(10));
-
-        Button renameBtn = outlineButton("Rename");
-        renameBtn.setOnClickListener(v -> promptRenameCollection(col));
-        actions.addView(renameBtn, marginRight(0, 6));
-
-        Button pinBtn = outlineButton(col.showOnHome ? "★ On Home" : "Pin to Home");
-        pinBtn.setTextColor(col.showOnHome ? accentColor : textPrimary);
-        pinBtn.setOnClickListener(v -> {
-            libraryStore.toggleCollectionHome(col.id);
-            renderActiveTab();
-        });
-        actions.addView(pinBtn, marginRight(0, 6));
-
-        Button deleteBtn = outlineButton("Delete");
-        deleteBtn.setTextColor(accentColor);
-        deleteBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
-            .setTitle("Delete collection?")
-            .setMessage("Remove \"" + col.name + "\"? Saved items stay in your library.")
-            .setPositiveButton("Delete", (d, w) -> {
-                libraryStore.deleteCollection(col.id);
-                activeCollectionId = null;
-                renderActiveTab();
-            })
-            .setNegativeButton("Cancel", null)
-            .show());
-        actions.addView(deleteBtn);
-        bodyContainer.addView(actions);
-
-        if (col.items.isEmpty()) {
-            bodyContainer.addView(label("This collection is empty. Add titles from below or from any Details page.", 12, false, textSecondary));
-        } else {
-            List<JSONObject> colMetas = new ArrayList<>();
-            for (LibraryStore.SavedItem si : col.items) {
-                try {
-                    JSONObject o = new JSONObject();
-                    o.put("id", si.id);
-                    o.put("type", si.type);
-                    o.put("name", si.name);
-                    o.put("poster", si.poster);
-                    o.put("releaseInfo", si.year != null ? si.year : "");
-                    colMetas.add(o);
-                } catch (Throwable ignored) {}
-            }
-            renderPosterGrid(bodyContainer, colMetas, "movie", item -> {
-                LibraryStore.SavedItem si = new LibraryStore.SavedItem();
-                si.id = item.optString("id", "");
-                si.type = item.optString("type", "movie");
-                si.name = item.optString("name", "");
-                si.poster = item.optString("poster", "");
-                libraryStore.toggleInCollection(col.id, si);
-                renderActiveTab();
-            });
-        }
-
-        // Quick Add-from-Library strip
-        List<LibraryStore.SavedItem> candidates = new ArrayList<>();
-        Set<String> inCol = new HashSet<>();
-        for (LibraryStore.SavedItem s : col.items) inCol.add(s.id + ":" + s.type);
-        for (LibraryStore.SavedItem s : libraryStore.getSavedItems()) {
-            if (!inCol.contains(s.id + ":" + s.type)) candidates.add(s);
-        }
-        if (!candidates.isEmpty()) {
-            bodyContainer.addView(sectionHeader("Add from library"));
-            for (LibraryStore.SavedItem s : candidates) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(4), dp(8), dp(4), dp(8));
-                row.addView(label(s.name + (s.year != null && !s.year.isEmpty() ? " (" + s.year + ")" : ""), 13, false, textPrimary),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                Button add = flatButton("+ Add", accentColor);
-                add.setTextSize(12f);
-                add.setOnClickListener(v -> {
-                    libraryStore.toggleInCollection(col.id, s);
-                    renderActiveTab();
-                });
-                row.addView(add);
-                bodyContainer.addView(row);
-                bodyContainer.addView(divider());
-            }
-        }
-    }
-
-    private void promptRenameCollection(LibraryStore.CollectionItem col) {
-        EditText input = new EditText(this);
-        input.setText(col.name);
-        input.setPadding(dp(16), dp(12), dp(16), dp(12));
-        new AlertDialog.Builder(this)
-            .setTitle("Rename collection")
-            .setView(input)
-            .setPositiveButton("Save", (d, w) -> {
-                String next = input.getText().toString().trim();
-                if (!next.isEmpty()) {
-                    libraryStore.renameCollection(col.id, next);
-                    renderActiveTab();
-                }
-            })
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
-
     // ==================== SETTINGS TAB (ORGANIZED HUB + 6 SUB-PAGES) ====================
     private String settingsHeaderTitle(String page) {
         if (page == null) return "Settings";
@@ -2692,10 +2486,11 @@ public final class StremioActivity extends Activity {
             if (addonStore.isEnabled(a.manifestUrl)) enabledAddons++;
         }
         int savedCount = libraryStore.getSavedCount();
-        int totalCatalogs = collectCatalogs("all").size();
+        List<HomeRow> allRows = homeRows();
+        int totalCatalogs = allRows.size();
         int visibleCatalogs = 0;
-        for (CatalogRef r : collectCatalogs("all")) {
-            if (!libraryStore.isCatalogHidden(catalogKey(r))) visibleCatalogs++;
+        for (HomeRow r : allRows) {
+            if (!libraryStore.isCatalogHidden(r.key)) visibleCatalogs++;
         }
 
         // Top compact overview metrics card
@@ -2925,105 +2720,249 @@ public final class StremioActivity extends Activity {
         layoutCard.addView(label("Auto uses the view saved in each collection.", 11, false, textSecondary));
         bodyContainer.addView(layoutCard);
 
-        // Nuvio / Xperience Collections row management
-        bodyContainer.addView(sectionHeader("Collections"));
-        LinearLayout colCard = settingsCard();
-        List<LibraryStore.AddonCollectionGroup> allGroups = getAllCollectionGroups();
-        int folderTotal = 0;
-        for (LibraryStore.AddonCollectionGroup g : allGroups) folderTotal += g.folders.size();
-        String colSummary = allGroups.isEmpty()
-            ? "Auto-discovered from compatible addons, or import a collections JSON file or URL."
-            : (allGroups.size() + (allGroups.size() == 1 ? " row" : " rows") + " · " + folderTotal + " covers active on Home");
-        colCard.addView(label(colSummary, 12, false, textSecondary));
-        if (!allGroups.isEmpty()) {
-            colCard.addView(spacer(6));
-            for (LibraryStore.AddonCollectionGroup g : allGroups) {
-                LinearLayout gRow = new LinearLayout(this);
-                gRow.setOrientation(LinearLayout.HORIZONTAL);
-                gRow.setGravity(Gravity.CENTER_VERTICAL);
-                gRow.setPadding(0, dp(4), 0, dp(4));
-                String tag = g.pinToTop ? " · Pinned" : ("addon".equals(g.source) ? " · Addon" : " · Imported");
-                gRow.addView(label(g.title + " (" + g.folders.size() + ")" + tag, 11, false, textPrimary),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if ("imported".equals(g.source)) {
-                    final String rmId = g.id;
-                    Button rm = flatButton("Remove", accentColor);
-                    rm.setTextSize(11f);
-                    rm.setOnClickListener(v -> {
-                        libraryStore.removeImportedCollectionGroup(rmId);
-                        renderActiveTab();
-                    });
-                    gRow.addView(rm, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
-                }
-                colCard.addView(gRow);
+        renderRowEditor();
+    }
+
+    /** One list for collections and catalogs: on/off, drag, type a position, delete. */
+    private void renderRowEditor() {
+        List<HomeRow> rows = homeRows();
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(0, dp(14), 0, dp(3));
+        head.addView(label("Rows on Home (" + rows.size() + ")", 14, true, textPrimary),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (!rows.isEmpty()) {
+            for (boolean show : new boolean[]{true, false}) {
+                Button all = flatButton(show ? "Show all" : "Hide all", show ? accentColor : textSecondary);
+                all.setTextSize(11f);
+                all.setOnClickListener(v -> {
+                    List<String> keys = new ArrayList<>();
+                    for (HomeRow r : homeRows()) keys.add(r.key);
+                    libraryStore.setManyCatalogsHidden(keys, !show);
+                    resetHero();
+                    renderActiveTab();
+                });
+                head.addView(all);
             }
         }
-        colCard.addView(spacer(10));
-        LinearLayout colBtns = new LinearLayout(this);
-        colBtns.setOrientation(LinearLayout.HORIZONTAL);
-        Button impBtn = primaryRoundedButton("+ Import JSON");
-        impBtn.setOnClickListener(v -> showImportCollectionsDialog());
-        colBtns.addView(impBtn, marginRight(36, 8));
-        Button refBtn = outlineButton("↻ Refresh");
-        refBtn.setOnClickListener(v -> forceRefresh());
-        colBtns.addView(refBtn, marginRight(36, 0));
-        colCard.addView(colBtns);
-        bodyContainer.addView(colCard);
+        bodyContainer.addView(head);
+        bodyContainer.addView(label("Drag ≡ to move a row, or tap its number to type a new position.",
+            11, false, textSecondary));
+        bodyContainer.addView(spacer(6));
 
-        List<CatalogRef> catalogs = collectCatalogs("all");
-        List<FrameLayout> catSwitches = new ArrayList<>();
-        List<String> allKeys = new ArrayList<>();
-        LinearLayout catHead = new LinearLayout(this);
-        catHead.setOrientation(LinearLayout.HORIZONTAL);
-        catHead.setGravity(Gravity.CENTER_VERTICAL);
-        catHead.setPadding(0, dp(14), 0, dp(7));
-        catHead.addView(label("Catalogs on Home (" + catalogs.size() + ")", 14, true, textPrimary),
-            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout card = settingsCard();
+        card.setPadding(dp(6), dp(4), dp(6), dp(4));
+        if (rows.isEmpty()) {
+            card.setPadding(dp(12), dp(12), dp(12), dp(12));
+            card.addView(label("No rows yet. Add an addon in Addons & Sources first.", 12, false, textSecondary));
+        } else {
+            fillRowEditor(card, rows);
+        }
+        bodyContainer.addView(card);
 
-        LinearLayout catCard = settingsCard();
-        catCard.setPadding(dp(12), dp(4), dp(12), dp(4));
-        if (catalogs.isEmpty()) {
-            catCard.setPadding(dp(12), dp(12), dp(12), dp(12));
-            catCard.addView(label("No catalogs yet. Add an addon in Addons & Sources first.", 12, false, textSecondary));
-        }
-        for (int i = 0; i < catalogs.size(); i++) {
-            CatalogRef ref = catalogs.get(i);
-            String key = catalogKey(ref);
-            allKeys.add(key);
-            if (i > 0) catCard.addView(divider());
-            boolean shown = !libraryStore.isCatalogHidden(key);
-            View row = toggleRow(ref.label, ref.addon.name, shown, v -> {
-                libraryStore.setCatalogHidden(key, !v);
-                heroItems.clear();
-                heroIndex = 0;
-            });
-            Object tag = row.getTag();
-            if (tag instanceof FrameLayout sw) catSwitches.add(sw);
-            catCard.addView(row);
-        }
+        bodyContainer.addView(spacer(10));
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        Button importBtn = primaryRoundedButton("+ Import collections");
+        importBtn.setOnClickListener(v -> showImportCollectionsDialog());
+        buttons.addView(importBtn, marginRight(36, 8));
+        Button refresh = outlineButton("↻ Refresh");
+        refresh.setOnClickListener(v -> forceRefresh());
+        buttons.addView(refresh, marginRight(36, 0));
+        bodyContainer.addView(buttons);
+    }
 
-        if (!catalogs.isEmpty()) {
-            Button showAll = flatButton("Show all", accentColor);
-            showAll.setTextSize(11f);
-            showAll.setOnClickListener(v -> {
-                libraryStore.setManyCatalogsHidden(allKeys, false);
-                for (FrameLayout sw : catSwitches) setSwitchChecked(sw, true);
-                heroItems.clear();
-                heroIndex = 0;
+    private void fillRowEditor(LinearLayout card, List<HomeRow> rows) {
+        card.removeAllViews();
+        draggingRow = false;
+        for (int i = 0; i < rows.size(); i++) {
+            HomeRow item = rows.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(54));
+
+            TextView handle = label("≡", 20, false, textSecondary);
+            handle.setGravity(Gravity.CENTER);
+            handle.setContentDescription("Drag to move " + item.title);
+            attachRowDrag(handle, row, card, rows);
+            row.addView(handle, new LinearLayout.LayoutParams(dp(34), dp(48)));
+
+            TextView number = label(String.valueOf(i + 1), 12, true, textPrimary);
+            number.setGravity(Gravity.CENTER);
+            number.setBackground(roundedBg(darkMode ? surface2Color : bgColor, 8, dividerColor, 1));
+            number.setContentDescription("Change position of " + item.title);
+            number.setOnClickListener(v -> askRowPosition(card, rows, rows.indexOf(item)));
+            row.addView(number, new LinearLayout.LayoutParams(dp(32), dp(30)));
+
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(10), 0, dp(6), 0);
+            TextView title = label(item.title, 13, false, textPrimary);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(title);
+            TextView sub = label(item.subtitle, 11, false, textSecondary);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(sub);
+            row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            FrameLayout sw = buildSwitch(!libraryStore.isCatalogHidden(item.key));
+            sw.setContentDescription("Show " + item.title + " on Home");
+            sw.setOnClickListener(v -> {
+                boolean next = !Boolean.TRUE.equals(sw.getTag());
+                setSwitchChecked(sw, next);
+                libraryStore.setCatalogHidden(item.key, !next);
+                resetHero();
             });
-            catHead.addView(showAll);
-            Button hideAll = flatButton("Hide all", textSecondary);
-            hideAll.setTextSize(11f);
-            hideAll.setOnClickListener(v -> {
-                libraryStore.setManyCatalogsHidden(allKeys, true);
-                for (FrameLayout sw : catSwitches) setSwitchChecked(sw, false);
-                heroItems.clear();
-                heroIndex = 0;
-            });
-            catHead.addView(hideAll);
+            row.addView(sw, new LinearLayout.LayoutParams(dp(44), dp(26)));
+
+            TextView delete = label("✕", 14, false, textSecondary);
+            delete.setGravity(Gravity.CENTER);
+            delete.setContentDescription("Delete " + item.title);
+            delete.setOnClickListener(v -> confirmDeleteRow(item));
+            row.addView(delete, new LinearLayout.LayoutParams(dp(36), dp(48)));
+
+            card.addView(row);
         }
-        bodyContainer.addView(catHead);
-        bodyContainer.addView(catCard);
+    }
+
+    private void resetHero() {
+        heroItems.clear();
+        heroIndex = 0;
+    }
+
+    private void moveRow(LinearLayout card, List<HomeRow> rows, int from, int to) {
+        HomeRowOrder.move(rows, from, to);
+        List<String> keys = new ArrayList<>();
+        for (HomeRow r : rows) keys.add(r.key);
+        libraryStore.setHomeOrder(HomeRowOrder.merge(libraryStore.getHomeOrder(), keys));
+        resetHero();
+        fillRowEditor(card, rows);
+    }
+
+    private void askRowPosition(LinearLayout card, List<HomeRow> rows, int from) {
+        if (from < 0) return;
+        EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        input.setText(String.valueOf(from + 1));
+        input.setSelectAllOnFocus(true);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Move “" + rows.get(from).title + "” to (1–" + rows.size() + ")")
+            .setView(input)
+            .setPositiveButton("Move", (d, w) -> {
+                try {
+                    int position = Integer.parseInt(input.getText().toString().trim());
+                    moveRow(card, rows, from, position - 1);
+                } catch (NumberFormatException ignored) {}
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        dialog.show();
+        input.requestFocus();
+    }
+
+    /** Drag by the handle; the other rows make room and the page scrolls near its edges. */
+    private void attachRowDrag(View handle, View row, LinearLayout card, List<HomeRow> rows) {
+        final float[] startY = new float[1];
+        final float[] lastY = new float[1];
+        final int[] startScroll = new int[1];
+        final int[] from = new int[1];
+        final int[] to = new int[1];
+        final Runnable follow = () -> {
+            float dy = lastY[0] - startY[0] + mainScroll.getScrollY() - startScroll[0];
+            row.setTranslationY(dy);
+            float center = row.getTop() + row.getHeight() / 2f + dy;
+            int target = 0;
+            for (int i = 0; i < card.getChildCount(); i++) {
+                View other = card.getChildAt(i);
+                if (other == row) continue;
+                if (other.getTop() + other.getHeight() / 2f < center) target++;
+            }
+            to[0] = target;
+            for (int i = 0; i < card.getChildCount(); i++) {
+                View other = card.getChildAt(i);
+                if (other == row) continue;
+                float shift = 0;
+                if (i > from[0] && i <= target) shift = -row.getHeight();
+                else if (i < from[0] && i >= target) shift = row.getHeight();
+                other.setTranslationY(shift);
+            }
+        };
+        final Runnable autoScroll = new Runnable() {
+            @Override
+            public void run() {
+                if (!draggingRow || !row.isAttachedToWindow()) return;
+                int[] location = new int[2];
+                mainScroll.getLocationOnScreen(location);
+                int step = 0;
+                float pulled = lastY[0] - startY[0]; // scroll only toward where the row is being pulled
+                if (pulled < -dp(8) && lastY[0] < location[1] + dp(72)) step = -dp(9);
+                else if (pulled > dp(8) && lastY[0] > location[1] + mainScroll.getHeight() - dp(72)) step = dp(9);
+                if (step != 0) {
+                    mainScroll.scrollBy(0, step);
+                    follow.run();
+                }
+                main.postDelayed(this, 16L);
+            }
+        };
+        handle.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (draggingRow) return false;
+                    draggingRow = true;
+                    startY[0] = lastY[0] = event.getRawY();
+                    startScroll[0] = mainScroll.getScrollY();
+                    from[0] = to[0] = card.indexOfChild(row);
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                    row.setBackground(roundedBg(darkMode ? surface2Color : bgColor, 10, accentColor, 1));
+                    row.setElevation(dp(6));
+                    main.post(autoScroll);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    lastY[0] = event.getRawY();
+                    follow.run();
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    draggingRow = false;
+                    main.removeCallbacks(autoScroll);
+                    for (int i = 0; i < card.getChildCount(); i++) card.getChildAt(i).setTranslationY(0);
+                    row.setBackground(null);
+                    row.setElevation(0);
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP && to[0] != from[0]) {
+                        moveRow(card, rows, from[0], to[0]);
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
+    }
+
+    private void confirmDeleteRow(HomeRow item) {
+        final boolean imported = item.group != null && "imported".equals(item.group.source);
+        new AlertDialog.Builder(this)
+            .setTitle("Delete “" + item.title + "”?")
+            .setMessage(imported
+                ? "This deletes the collection from the app. To get it back, import your collections file again."
+                : "This deletes the row from Home. To get it back, remove the addon and add it again.")
+            .setPositiveButton("Delete", (d, w) -> {
+                if (imported) libraryStore.removeImportedCollectionGroup(item.group.id);
+                else libraryStore.removeRow(item.addonTag, item.key);
+                if (item.group != null) libraryStore.turnImportHintOff();
+                resetHero();
+                renderActiveTab();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
     }
 
     /** Hashed so private addon URLs are not copied into plain preferences. */
@@ -3388,6 +3327,7 @@ public final class StremioActivity extends Activity {
                 .setMessage("Remove \"" + addon.name + "\" from your installed addons?")
                 .setPositiveButton("Remove", (d, w) -> {
                     addonStore.removeManifestUrl(addon.manifestUrl);
+                    libraryStore.restoreRowsOfAddon(addonTag(addon.manifestUrl));
                     addonTestStatus.remove(addon.manifestUrl);
                     addons.removeIf(a -> a.manifestUrl.equals(addon.manifestUrl));
                     heroItems.clear();
@@ -3481,7 +3421,7 @@ public final class StremioActivity extends Activity {
         backupCard.addView(backupRow);
 
         TextView bNote = label(
-            "Saves addons, library, collections, progress & settings (including theme) via Android's built-in file picker.",
+            "Saves addons, library, Home row layout, progress & settings (including theme) via Android's built-in file picker.",
             11, false, textSecondary
         );
         bNote.setPadding(0, dp(8), 0, 0);
@@ -3656,7 +3596,9 @@ public final class StremioActivity extends Activity {
                 }
                 addonCollectionGroups.clear();
                 addonCollectionGroups.addAll(found);
-                if (changed && "home".equals(activeTab) && activeAddonCollection == null && activeDetails == null) {
+                boolean rowsOnScreen = "home".equals(activeTab)
+                    || ("settings".equals(activeTab) && "home".equals(settingsPage) && !draggingRow);
+                if (changed && rowsOnScreen && activeAddonCollection == null && activeDetails == null) {
                     renderActiveTab();
                 }
             });
@@ -3665,7 +3607,7 @@ public final class StremioActivity extends Activity {
 
     /** Xperience keeps collections outside the addon link, so say how to bring them in. */
     private void renderCollectionImportHint() {
-        if (!getAllCollectionGroups().isEmpty()) return;
+        if (!getAllCollectionGroups().isEmpty() || libraryStore.isImportHintOff()) return;
         boolean xperience = false;
         for (LoadedAddon a : addons) {
             if (!addonStore.isEnabled(a.manifestUrl)) continue;
@@ -3683,16 +3625,6 @@ public final class StremioActivity extends Activity {
         importBtn.setOnClickListener(v -> showImportCollectionsDialog());
         card.addView(importBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
         bodyContainer.addView(card);
-    }
-
-    private void renderHomeAddonCollectionRows() {
-        List<LibraryStore.AddonCollectionGroup> groups = getAllCollectionGroups();
-        groups.sort((a, b) -> Boolean.compare(b.pinToTop, a.pinToTop));
-        for (LibraryStore.AddonCollectionGroup g : groups) {
-            if (g.folders.isEmpty()) continue;
-            bodyContainer.addView(sectionHeader(g.title));
-            renderAddonCollectionFolderRow(bodyContainer, g.folders);
-        }
     }
 
     private void renderAddonCollectionFolderRow(LinearLayout parent, List<LibraryStore.AddonCollectionFolder> folders) {
@@ -4621,7 +4553,7 @@ public final class StremioActivity extends Activity {
         content.addView(genreRow);
         populateDetailsGenres(st);
 
-        // Action pills row (+ Save · + Collection · Mark watched)
+        // Action pills row (+ Save · Mark watched)
         HorizontalScrollView actionScroll = new HorizontalScrollView(this);
         actionScroll.setHorizontalScrollBarEnabled(false);
         actionScroll.setNestedScrollingEnabled(false);
@@ -4638,12 +4570,6 @@ public final class StremioActivity extends Activity {
         });
         btns.addView(saveBtn, marginRight(34, 8));
         st.saveBtn = saveBtn;
-
-        Button colBtn = outlineButton("+ Collection");
-        colBtn.setOnClickListener(v -> showCollectionChecklistDialog(
-            makeSavedItem(st.metaId, st.type, st.title, st.poster, st.year, st.rating)
-        ));
-        btns.addView(colBtn, marginRight(34, 8));
 
         Button watchMarkBtn = outlineButton(libraryStore.isWatched(st.metaId) ? "Watched ✓" : "Mark watched");
         watchMarkBtn.setOnClickListener(v -> {
@@ -5751,63 +5677,6 @@ public final class StremioActivity extends Activity {
             rlp.setMargins(0, 0, 0, dp(6));
             st.episodesSlot.addView(row, rlp);
         }
-    }
-
-    private void showCollectionChecklistDialog(LibraryStore.SavedItem item) {
-        List<LibraryStore.CollectionItem> cols = libraryStore.getCollections();
-        if (cols.isEmpty()) {
-            EditText input = new EditText(this);
-            input.setHint("Collection name (e.g. Weekend Watch)");
-            input.setPadding(dp(16), dp(12), dp(16), dp(12));
-            new AlertDialog.Builder(this)
-                .setTitle("Create collection")
-                .setView(input)
-                .setPositiveButton("Create & add", (d, w) -> {
-                    String name = input.getText().toString().trim();
-                    if (!name.isEmpty()) {
-                        LibraryStore.CollectionItem created = libraryStore.createCollection(name);
-                        libraryStore.toggleInCollection(created.id, item);
-                        Toast.makeText(this, "Added to " + name, Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-            return;
-        }
-
-        CharSequence[] names = new CharSequence[cols.size()];
-        boolean[] checked = new boolean[cols.size()];
-        for (int i = 0; i < cols.size(); i++) {
-            names[i] = cols.get(i).name;
-            for (LibraryStore.SavedItem si : cols.get(i).items) {
-                if (item.id.equals(si.id) && item.type.equals(si.type)) { checked[i] = true; break; }
-            }
-        }
-        new AlertDialog.Builder(this)
-            .setTitle("Save to collection")
-            .setMultiChoiceItems(names, checked, (d, which, isChecked) -> {
-                libraryStore.toggleInCollection(cols.get(which).id, item);
-            })
-            .setNeutralButton("+ New", (d, w) -> {
-                EditText input = new EditText(this);
-                input.setHint("New collection name");
-                input.setPadding(dp(16), dp(12), dp(16), dp(12));
-                new AlertDialog.Builder(this)
-                    .setTitle("New collection")
-                    .setView(input)
-                    .setPositiveButton("Create & add", (d2, w2) -> {
-                        String name = input.getText().toString().trim();
-                        if (!name.isEmpty()) {
-                            LibraryStore.CollectionItem created = libraryStore.createCollection(name);
-                            libraryStore.toggleInCollection(created.id, item);
-                            Toast.makeText(this, "Added to " + name, Toast.LENGTH_SHORT).show();
-                        }
-                    })
-                    .setNegativeButton("Cancel", null)
-                    .show();
-            })
-            .setPositiveButton("Done", null)
-            .show();
     }
 
     // ==================== UI HELPERS ====================
