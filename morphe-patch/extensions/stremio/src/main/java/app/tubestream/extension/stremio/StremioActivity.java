@@ -37,6 +37,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
@@ -193,6 +194,11 @@ public final class StremioActivity extends Activity {
     private boolean ptrRefreshing = false;
     private final Runnable ptrTimeoutRunnable = this::finishPullToRefresh;
     private FrameLayout heroSlot;
+    // Home draws its hero behind the status bar; these float above the scroll view
+    private boolean homeFullBleed;
+    private View statusFade;
+    private FrameLayout homeBack;
+    private int heroCardHeight;
     private LinearLayout homeBannerSlot;
 
     private final Runnable heroAutoAdvance = new Runnable() {
@@ -367,11 +373,13 @@ public final class StremioActivity extends Activity {
             scroll.setOnScrollChangeListener((v, sx, sy, ox, oy) -> {
                 PosterLoader.scheduleVisibilityCheck();
                 maybeAppendMoreHomeCatalogs();
+                updateHomeChrome();
             });
             scroll.setFillViewport(true);
             bodyContainer = new LinearLayout(this);
             bodyContainer.setOrientation(LinearLayout.VERTICAL);
             bodyContainer.setPadding(dp(12), dp(10), dp(12), dp(22));
+            bodyContainer.setClipToPadding(false);
             scroll.addView(bodyContainer);
             pullWrapper.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -398,6 +406,23 @@ public final class StremioActivity extends Activity {
             pullWrapper.addView(ptrIndicator, new FrameLayout.LayoutParams(
                 dp(38), dp(38), Gravity.TOP | Gravity.CENTER_HORIZONTAL
             ));
+
+            statusFade = new View(this);
+            statusFade.setBackgroundColor(bgColor);
+            statusFade.setVisibility(View.GONE);
+            pullWrapper.addView(statusFade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP
+            ));
+            homeBack = new FrameLayout(this);
+            GradientDrawable backCircle = new GradientDrawable();
+            backCircle.setShape(GradientDrawable.OVAL);
+            backCircle.setColor(Color.argb(110, 0, 0, 0));
+            homeBack.setBackground(backCircle);
+            homeBack.addView(HostUiBridge.createOverlayButton(
+                this, HostUiBridge.ICON_BACK, "←", "Back", false, Color.WHITE, v -> onBackPressed()
+            ), new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
+            homeBack.setVisibility(View.GONE);
+            pullWrapper.addView(homeBack, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.START));
             root.addView(pullWrapper, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
             root.addView(divider());
@@ -1143,6 +1168,7 @@ public final class StremioActivity extends Activity {
         boolean isDetails = activeDetails != null;
         // Details and collection pages run edge to edge with their own back button
         boolean immersive = isDetails || activeAddonCollection != null;
+        setHomeFullBleed(false);
         if (topBar != null) topBar.setVisibility(immersive ? View.GONE : View.VISIBLE);
         if (topDivider != null) topDivider.setVisibility(immersive ? View.GONE : View.VISIBLE);
         bodyContainer.setPadding(
@@ -1290,17 +1316,17 @@ public final class StremioActivity extends Activity {
             return;
         }
 
-        // Offline / stale cache banner slot
+        // Hero slot (populated when first catalog loads)
+        heroSlot = new FrameLayout(this);
+        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        heroLp.setMargins(-dp(12), 0, -dp(12), dp(10));
+        bodyContainer.addView(heroSlot, heroLp);
+
+        // Offline / stale cache banner slot (below the hero, clear of the status bar)
         homeStaleBannerShown = false;
         homeBannerSlot = new LinearLayout(this);
         homeBannerSlot.setOrientation(LinearLayout.VERTICAL);
         bodyContainer.addView(homeBannerSlot);
-
-        // Hero slot (populated when first catalog loads)
-        heroSlot = new FrameLayout(this);
-        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.setMargins(0, 0, 0, dp(10));
-        bodyContainer.addView(heroSlot, heroLp);
         if (!heroItems.isEmpty()) renderHeroCard();
 
         renderCollectionImportHint();
@@ -1322,6 +1348,7 @@ public final class StremioActivity extends Activity {
         if (rows.isEmpty()) {
             heroItems.clear();
             heroSlot.removeAllViews();
+            setHomeFullBleed(false);
             if (!addons.isEmpty()) {
                 bodyContainer.addView(label("No rows to show. Turn some on in Settings → Home.", 12, false, textSecondary));
             }
@@ -1559,6 +1586,65 @@ public final class StremioActivity extends Activity {
         homeBannerSlot.addView(banner, blp);
     }
 
+    private int statusBarHeight() {
+        WindowInsets wi = getWindow().getDecorView().getRootWindowInsets();
+        if (wi != null && wi.getSystemWindowInsetTop() > 0) return wi.getSystemWindowInsetTop();
+        int res = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return res != 0 ? getResources().getDimensionPixelSize(res) : dp(24);
+    }
+
+    /** Home with a hero hides the title bar and lets the artwork run behind a clear status bar. */
+    private void setHomeFullBleed(boolean on) {
+        if (statusFade == null || homeBack == null) return;
+        boolean was = homeFullBleed;
+        homeFullBleed = on;
+        View decor = getWindow().getDecorView();
+        int layoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+        statusFade.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) {
+            topBar.setVisibility(View.GONE);
+            topDivider.setVisibility(View.GONE);
+            bodyContainer.setPadding(dp(12), 0, dp(12), dp(22));
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            decor.setSystemUiVisibility(decor.getSystemUiVisibility() | layoutFlags);
+        } else {
+            homeBack.setVisibility(View.GONE);
+            if (was) {
+                decor.setSystemUiVisibility(decor.getSystemUiVisibility() & ~layoutFlags);
+                HostUiBridge.syncSystemBars(this, bgColor, darkMode);
+            }
+        }
+        int top = on ? statusBarHeight() : 0;
+        FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) statusFade.getLayoutParams();
+        flp.height = top;
+        statusFade.setLayoutParams(flp);
+        FrameLayout.LayoutParams blp = (FrameLayout.LayoutParams) homeBack.getLayoutParams();
+        blp.setMargins(dp(10), top + dp(6), 0, 0);
+        homeBack.setLayoutParams(blp);
+        if (ptrIndicator != null) {
+            FrameLayout.LayoutParams plp = (FrameLayout.LayoutParams) ptrIndicator.getLayoutParams();
+            plp.topMargin = top;
+            ptrIndicator.setLayoutParams(plp);
+        }
+        updateHomeChrome();
+    }
+
+    /** Fades the status bar back to solid, and the floating back button out, as the hero scrolls away. */
+    private void updateHomeChrome() {
+        if (!homeFullBleed || mainScroll == null || heroCardHeight <= 0) return;
+        float p = Math.max(0f, Math.min(1f, mainScroll.getScrollY() / (heroCardHeight * 0.4f)));
+        statusFade.setAlpha(p);
+        homeBack.setAlpha(1f - p);
+        homeBack.setVisibility(p < 1f ? View.VISIBLE : View.GONE);
+        // Light icons over artwork; the theme's own icon color once the bar is solid
+        View decor = getWindow().getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        boolean darkIcons = p > 0.5f && !HostUiBridge.isColorDark(bgColor);
+        int next = darkIcons ? flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            : flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (next != flags) decor.setSystemUiVisibility(next);
+    }
+
     private void renderHeroCard() {
         if (heroSlot == null || heroItems.isEmpty()) return;
         main.removeCallbacks(heroAutoAdvance);
@@ -1573,24 +1659,25 @@ public final class StremioActivity extends Activity {
         String year = item.optString("releaseInfo", "");
         String rating = item.optString("imdbRating", "");
 
-        int heroRadiusDp = materialMode ? 20 : 16;
         FrameLayout card = new FrameLayout(this);
-        card.setClipToOutline(true);
-        card.setBackground(roundedBg(surfaceColor, heroRadiusDp, 0, 0));
-        int cardH = dp(208);
+        card.setBackgroundColor(surfaceColor);
+        int cardH = statusBarHeight() + dp(276);
+        heroCardHeight = cardH;
 
         ImageView backdrop = new ImageView(this);
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
         card.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
-        PosterLoader.load(backdrop, !bgUrl.isEmpty() ? bgUrl : poster, Math.min(getResources().getDisplayMetrics().widthPixels, 720), dp(heroRadiusDp));
+        // Center-cropped 16:9 art is wider than the screen at this height, so size the decode by it
+        int heroW = Math.max(getResources().getDisplayMetrics().widthPixels, cardH * 16 / 9);
+        PosterLoader.load(backdrop, !bgUrl.isEmpty() ? bgUrl : poster, Math.min(heroW, 1280));
 
         // Measured multi-stop linear scrim for effortless legibility over bright posters (zero blur cost)
         View scrim = new View(this);
         scrim.setBackground(new GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{
-                Color.argb(92, 0, 0, 0),
-                Color.argb(38, 0, 0, 0),
+                Color.argb(150, 0, 0, 0),
+                Color.argb(20, 0, 0, 0),
                 Color.argb(118, 0, 0, 0),
                 Color.argb(222, 10, 10, 12),
                 Color.argb(246, 10, 10, 12)
@@ -1598,10 +1685,23 @@ public final class StremioActivity extends Activity {
         ));
         card.addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
 
+        // In dark themes the artwork melts into the page instead of ending on a hard edge
+        boolean melt = HostUiBridge.isColorDark(bgColor);
+        if (melt) {
+            View fade = new View(this);
+            fade.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{bgColor & 0x00FFFFFF, bgColor}
+            ));
+            card.addView(fade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72), Gravity.BOTTOM
+            ));
+        }
+
         LinearLayout overlay = new LinearLayout(this);
         overlay.setOrientation(LinearLayout.VERTICAL);
         overlay.setGravity(Gravity.BOTTOM);
-        overlay.setPadding(dp(15), dp(12), dp(15), dp(13));
+        overlay.setPadding(dp(16), dp(12), dp(16), dp(melt ? 18 : 14));
 
         TextView tView = label(title, 20, true, Color.WHITE);
         tView.setLetterSpacing(-0.025f);
@@ -1679,6 +1779,7 @@ public final class StremioActivity extends Activity {
         card.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
         card.setOnClickListener(v -> openCardTarget(id, type, title, poster, item, false, null, null));
         heroSlot.addView(card);
+        if (heroSlot.getParent() == bodyContainer) setHomeFullBleed(true);
 
         if (heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
             main.postDelayed(heroAutoAdvance, 6500L);
