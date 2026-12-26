@@ -5234,18 +5234,20 @@ public final class StremioActivity extends Activity {
             for (LoadedAddon addon : addons) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
                 if (!StremioClient.supportsResource(addon.manifest, "stream", type, targetVideoId)) continue;
-                if (prefAddon != null && !prefAddon.isEmpty()
-                    && (addon.name == null || !addon.name.trim().equalsIgnoreCase(prefAddon))) {
-                    continue;
-                }
                 streamAddons.add(addon);
             }
             if (streamAddons.isEmpty()) {
-                String msg = (prefAddon != null && !prefAddon.isEmpty())
-                    ? "Preferred addon \"" + prefAddon + "\" has no streams here — opening Details."
-                    : "No stream addons match this title — opening Details.";
-                fallbackToDetailsFromInstantPlay(gen, msg, metaId, type, fallbackName, fallbackPoster, preview);
+                fallbackToDetailsFromInstantPlay(
+                    gen, "No stream addons match this title — opening Details.",
+                    metaId, type, fallbackName, fallbackPoster, preview
+                );
                 return;
+            }
+            if (!prefAddons.isEmpty()) {
+                streamAddons.sort((a, b) -> Integer.compare(
+                    instantPlayAddonPriority(a.name, prefAddons),
+                    instantPlayAddonPriority(b.name, prefAddons)
+                ));
             }
 
             final String fVideoId = targetVideoId;
