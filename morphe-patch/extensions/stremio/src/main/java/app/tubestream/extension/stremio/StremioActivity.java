@@ -3899,6 +3899,24 @@ public final class StremioActivity extends Activity {
             new int[]{Color.TRANSPARENT, Color.TRANSPARENT, bgColor}));
         hero.addView(fade, new FrameLayout.LayoutParams(heroW, heroH));
 
+        // A separate backdrop carries no name, so show the collection's logo tile on it
+        boolean hasCover = col.coverImageUrl != null && !col.coverImageUrl.isEmpty();
+        if (hasCover && hasArt && !art.equals(col.coverImageUrl)) {
+            boolean landscape = "LANDSCAPE".equals(col.tileShape);
+            int logoW = Math.round(heroW * (landscape ? 0.46f : "SQUARE".equals(col.tileShape) ? 0.32f : 0.26f));
+            int logoH = landscape ? logoW * 9 / 16 : "SQUARE".equals(col.tileShape) ? logoW : logoW * 3 / 2;
+            FrameLayout logo = new FrameLayout(this);
+            logo.setBackground(roundedBg(surfaceColor, 12, 0, 0));
+            logo.setClipToOutline(true);
+            logo.setContentDescription(col.title);
+            ImageView logoIv = new ImageView(this);
+            logoIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            logo.addView(logoIv, new FrameLayout.LayoutParams(logoW, logoH));
+            PosterLoader.load(logoIv, col.coverImageUrl, Math.min(logoW, 640));
+            addAnimatedCover(logo, col, logoW, logoH);
+            hero.addView(logo, new FrameLayout.LayoutParams(logoW, logoH, Gravity.CENTER));
+        }
+
         View back = HostUiBridge.createOverlayButton(
             this, HostUiBridge.ICON_BACK, "←", "Back", false, Color.WHITE, v -> onBackPressed()
         );
@@ -3911,8 +3929,8 @@ public final class StremioActivity extends Activity {
         final LinearLayout listSlot = new LinearLayout(this);
         listSlot.setOrientation(LinearLayout.VERTICAL);
         listSlot.setPadding(dp(12), 0, dp(12), 0);
-        // Logo artwork already shows the name, so only repeat it when the cover does not
-        if (!col.hideTitle || !hasArt) listSlot.addView(label(col.title, 22, true, textPrimary));
+        // The name always sits above the tabs, even when the Home tile hides it
+        listSlot.addView(label(col.title, 22, true, textPrimary));
         if (col.description != null && !col.description.isEmpty()) {
             listSlot.addView(label(col.description, 12, false, textSecondary));
         }
@@ -4005,9 +4023,9 @@ public final class StremioActivity extends Activity {
     }
 
     private String sourceTitle(LibraryStore.CatalogSourceRef src, String addonUrl, boolean withAddon) {
-        String title = (src.label != null && !src.label.isEmpty())
+        String title = (src.label != null && !src.label.isEmpty() && !src.label.equals(src.catalogId))
             ? src.label
-            : (("series".equals(src.type) ? "Series" : "Movies") + " · " + src.catalogId);
+            : CatalogNames.fromId(src.catalogId) + " · " + ("series".equals(src.type) ? "Series" : "Movies");
         // Improve label using matching addon manifest if available
         for (LoadedAddon a : addons) {
             if (!a.manifestUrl.equals(addonUrl)) continue;
