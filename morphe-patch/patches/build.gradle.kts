@@ -8,7 +8,7 @@ version = (findProperty("patchVersion") as String?)?.takeIf { it.isNotBlank() } 
 patches {
     about {
         name = "TubeStream Stremio Patch"
-        description = "Update-safe Stremio addon browser with Nuvio-style UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore (~4.9 MB)."
+        description = "Update-safe Stremio addon browser with Nuvio-style UI, Media3 ExoPlayer (proxyHeaders + .srt/.vtt + external player fallback), disk caching, and SAF backup/restore."
         source = "https://github.com/Rashedul0103/nuvio-in-youtube.git"
         author = "TubeStream"
         contact = "https://github.com/Rashedul0103/nuvio-in-youtube/issues"

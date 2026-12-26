@@ -73,7 +73,7 @@ internal val stremioResourcePatch = resourcePatch(
 @Suppress("unused")
 val stremioIntegrationPatch = bytecodePatch(
     name = "Stremio inside YouTube",
-    description = "Update-safe (~4.9 MB) Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
+    description = "Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
     default = true
 ) {
     compatibleWith(
