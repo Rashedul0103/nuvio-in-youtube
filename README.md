@@ -1,6 +1,9 @@
 # TubeStream: Stremio addons inside YouTube
 
-A patch source for use with Morphe. It adds a Stremio/Nuvio-style addon browser and video player to the YouTube Android app.
+A patch source for use with Morphe. It adds a Stremio/Nuvio-style addon browser and video player to the YouTube Android app. **It can be used alongside the official Morphe YouTube patches.**
+
+> [!WARNING]
+> **This patch has been vibe coded. Use it with caution.** It is not intended for unauthorized access to or use of content, and it does not support piracy.
 
 **Status: beta.** It has had little testing across different phones.
 
@@ -38,7 +41,9 @@ Keep using the same signing keystore when you patch again, so your data survives
 
 ## Support
 
-Report problems in [Issues](https://github.com/Rashedul0103/nuvio-in-youtube/issues). Include your phone model, Android version and patch version.
+This project is purely to present an idea, and you should not expect reported problems to be solved. I also don't have the expertise to tackle niche bugs or errors, as the codebase has been completely vibe coded.
+
+You can still record problems in [Issues](https://github.com/Rashedul0103/nuvio-in-youtube/issues). Include your phone model, Android version and patch version.
 
 ## Licence
 
