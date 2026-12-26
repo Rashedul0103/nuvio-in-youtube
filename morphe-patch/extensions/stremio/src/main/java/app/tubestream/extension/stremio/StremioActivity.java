@@ -4325,39 +4325,40 @@ public final class StremioActivity extends Activity {
         int heroH = Math.round(heroW * 9f / 16f);
         FrameLayout hero = new FrameLayout(this);
         hero.setBackgroundColor(surfaceColor);
-        String art = col.heroBackdropUrl != null && !col.heroBackdropUrl.isEmpty()
-            ? col.heroBackdropUrl : col.coverImageUrl;
-        boolean hasArt = art != null && !art.isEmpty();
-        if (hasArt) {
+        // The cover fills the whole header. The backdrop is only used when there is no cover,
+        // or behind a square or poster cover so that nothing gets cut off.
+        boolean hasCover = col.coverImageUrl != null && !col.coverImageUrl.isEmpty();
+        boolean hasBackdrop = col.heroBackdropUrl != null && !col.heroBackdropUrl.isEmpty();
+        boolean wide = "LANDSCAPE".equals(col.tileShape);
+        String base = hasCover && (wide || !hasBackdrop) ? col.coverImageUrl
+            : hasBackdrop ? col.heroBackdropUrl : null;
+        if (base != null) {
             ImageView iv = new ImageView(this);
             iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setContentDescription(col.title);
             hero.addView(iv, new FrameLayout.LayoutParams(heroW, heroH));
-            PosterLoader.load(iv, art, Math.min(heroW, 1080));
-            if (art.equals(col.coverImageUrl)) addAnimatedCover(hero, col, heroW, heroH);
+            PosterLoader.load(iv, base, Math.min(heroW, 1080), 0);
+            if (wide && base.equals(col.coverImageUrl)) addAnimatedCover(hero, col, heroW, heroH);
         }
-        // Fade the artwork into the page so there is no boxed edge
+        if (hasCover && !wide) {
+            View scrim = new View(this);
+            scrim.setBackgroundColor(Color.argb(150, 0, 0, 0));
+            hero.addView(scrim, new FrameLayout.LayoutParams(heroW, heroH));
+            int coverW = "SQUARE".equals(col.tileShape) ? heroH : heroH * 2 / 3;
+            FrameLayout front = new FrameLayout(this);
+            ImageView frontIv = new ImageView(this);
+            frontIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            front.addView(frontIv, new FrameLayout.LayoutParams(coverW, heroH));
+            PosterLoader.load(frontIv, col.coverImageUrl, Math.min(coverW, 720), 0);
+            addAnimatedCover(front, col, coverW, heroH);
+            hero.addView(front, new FrameLayout.LayoutParams(coverW, heroH, Gravity.CENTER_HORIZONTAL));
+        }
+        // Fade only the lower edge into the page so the cover stays clear
         View fade = new View(this);
         fade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{Color.TRANSPARENT, Color.TRANSPARENT, bgColor}));
-        hero.addView(fade, new FrameLayout.LayoutParams(heroW, heroH));
-
-        // A separate backdrop carries no name, so show the collection's logo tile on it
-        boolean hasCover = col.coverImageUrl != null && !col.coverImageUrl.isEmpty();
-        if (hasCover && hasArt && !art.equals(col.coverImageUrl)) {
-            boolean landscape = "LANDSCAPE".equals(col.tileShape);
-            int logoW = Math.round(heroW * (landscape ? 0.46f : "SQUARE".equals(col.tileShape) ? 0.32f : 0.26f));
-            int logoH = landscape ? logoW * 9 / 16 : "SQUARE".equals(col.tileShape) ? logoW : logoW * 3 / 2;
-            FrameLayout logo = new FrameLayout(this);
-            logo.setBackground(roundedBg(surfaceColor, 12, 0, 0));
-            logo.setClipToOutline(true);
-            logo.setContentDescription(col.title);
-            ImageView logoIv = new ImageView(this);
-            logoIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            logo.addView(logoIv, new FrameLayout.LayoutParams(logoW, logoH));
-            PosterLoader.load(logoIv, col.coverImageUrl, Math.min(logoW, 640));
-            addAnimatedCover(logo, col, logoW, logoH);
-            hero.addView(logo, new FrameLayout.LayoutParams(logoW, logoH, Gravity.CENTER));
-        }
+            new int[]{Color.TRANSPARENT, bgColor}));
+        FrameLayout.LayoutParams fadeLp = new FrameLayout.LayoutParams(heroW, heroH / 4, Gravity.BOTTOM);
+        hero.addView(fade, fadeLp);
 
         View back = HostUiBridge.createOverlayButton(
             this, HostUiBridge.ICON_BACK, "←", "Back", false, Color.WHITE, v -> onBackPressed()
