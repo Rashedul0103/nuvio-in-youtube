@@ -53,18 +53,19 @@ jobs:
           VERSION="v1.0.${{ github.run_number }}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           mkdir -p release-artifacts
-          cp patches/build/libs/*.mpp release-artifacts/
+          # Only the patch bundle itself. The build also writes -javadoc and -sources
+          # .mpp files, which Morphe cannot load.
+          MPP_FILE="patches-${VERSION#v}.mpp"
+          cp "patches/build/libs/${MPP_FILE}" release-artifacts/
+          if ! unzip -l "release-artifacts/${MPP_FILE}" | grep -q ' classes.dex$'; then
+            echo "${MPP_FILE} has no classes.dex, so Morphe could not load it" >&2
+            exit 1
+          fi
           if [ -f patches-list.json ]; then
             cp patches-list.json release-artifacts/
           elif [ -f patches/build/patches-list.json ]; then
             cp patches/build/patches-list.json release-artifacts/
           fi
-          MPP_PATH="$(find release-artifacts -maxdepth 1 -name '*.mpp' | sort | head -n 1)"
-          if [ -z "${MPP_PATH}" ]; then
-            echo "No .mpp bundle found in patches/build/libs/" >&2
-            exit 1
-          fi
-          MPP_FILE="$(basename "${MPP_PATH}")"
           VERSION_NUM="${VERSION#v}"
           sha256sum "release-artifacts/${MPP_FILE}" > release-artifacts/SHA256SUMS.txt
           cat > release-artifacts/patches-bundle.json <<EOF
