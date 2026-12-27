@@ -3886,7 +3886,7 @@ public final class StremioActivity extends Activity {
         instantCard.addView(requireLangRow);
         final TextView requireLangHint = label(
             "Add at least 1 language above for this rule to take effect.",
-            10.5f, false, textSecondary
+            10, false, textSecondary
         );
         requireLangHint.setPadding(0, 0, 0, dp(2));
         instantCard.addView(requireLangHint);
