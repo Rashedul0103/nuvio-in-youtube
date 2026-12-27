@@ -49,11 +49,11 @@ public final class StremioClient {
     }
 
     private static final LruCache<String, MemEntry> MEM_CACHE = new LruCache<>(48);
-    private static final java.util.concurrent.ConcurrentHashMap<String, String> COLLECTIONS_RAW_CACHE =
-        new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<String, Long> COLLECTIONS_MISS_CACHE =
-        new java.util.concurrent.ConcurrentHashMap<>();
+    private static final LruCache<String, String> COLLECTIONS_RAW_CACHE = new LruCache<>(24);
+    private static final LruCache<String, Long> COLLECTIONS_MISS_CACHE = new LruCache<>(64);
     private static final long COLLECTIONS_MISS_TTL_MS = 30L * 60L * 1000L;
+    private static final int PROBE_CONNECT_TIMEOUT_MS = 2500;
+    private static final int PROBE_READ_TIMEOUT_MS = 3500;
     private File cacheDir;
     private volatile boolean cacheDirReady = false;
     private volatile long expireBeforeMs = 0L;
@@ -61,8 +61,8 @@ public final class StremioClient {
     /** Makes the next requests go to the network; saved copies remain the offline fallback. */
     public void expireCached() {
         expireBeforeMs = System.currentTimeMillis();
-        COLLECTIONS_RAW_CACHE.clear();
-        COLLECTIONS_MISS_CACHE.clear();
+        COLLECTIONS_RAW_CACHE.evictAll();
+        COLLECTIONS_MISS_CACHE.evictAll();
     }
 
     public StremioClient() {}
@@ -76,8 +76,8 @@ public final class StremioClient {
 
     public static void clearCache(Context context) {
         MEM_CACHE.evictAll();
-        COLLECTIONS_RAW_CACHE.clear();
-        COLLECTIONS_MISS_CACHE.clear();
+        COLLECTIONS_RAW_CACHE.evictAll();
+        COLLECTIONS_MISS_CACHE.evictAll();
         try {
             File dir = new File(context.getCacheDir(), CACHE_DIR);
             File[] files = dir.listFiles();
@@ -305,14 +305,18 @@ public final class StremioClient {
             }
         }
         if (baseUrl != null && !baseUrl.trim().isEmpty()) {
-            candidates.add(buildResourceUrl(baseUrl, "/collections.json"));
-            candidates.add(buildResourceUrl(baseUrl, "/nuvio/collections.json"));
-            candidates.add(buildResourceUrl(baseUrl, "/collection.json"));
+            for (String suffix : new String[]{"/collections.json", "/nuvio/collections.json", "/collection.json"}) {
+                String u = buildResourceUrl(baseUrl, suffix);
+                if (!candidates.contains(u)) candidates.add(u);
+            }
         }
 
+        String deadBaseHost = null;
         for (String url : candidates) {
             if (url == null || url.isEmpty()) continue;
-            Result<String> res = fetchRawJsonUrl(url);
+            String candHost = safeHostOf(url);
+            if (deadBaseHost != null && deadBaseHost.equalsIgnoreCase(candHost)) continue;
+            Result<String> res = fetchRawJsonUrl(url, PROBE_CONNECT_TIMEOUT_MS, PROBE_READ_TIMEOUT_MS);
             if (res != null && res.data != null) {
                 String body = res.data.trim();
                 if (body.startsWith("{") || body.startsWith("[")) {
@@ -322,10 +326,27 @@ public final class StremioClient {
                         return Result.ok(body);
                     }
                 }
+            } else if (res != null && res.error != null && isUnreachableError(res.error)) {
+                // Avoid waiting through multiple sequential timeouts on the same dead host
+                deadBaseHost = candHost;
             }
         }
         COLLECTIONS_MISS_CACHE.put(key, System.currentTimeMillis());
         return Result.fail("No collections found.");
+    }
+
+    private static String safeHostOf(String url) {
+        try {
+            return new URL(url).getHost();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isUnreachableError(String err) {
+        return err.contains("timed out")
+            || err.contains("Blocked ")
+            || err.contains("Could not fetch collections URL");
     }
 
     private static boolean looksLikeCollectionsPayload(String body) {
@@ -345,6 +366,10 @@ public final class StremioClient {
 
     /** Fetches an arbitrary HTTP/HTTPS JSON URL (object or array wrapped into {collections:[...]}). */
     public Result<String> fetchRawJsonUrl(String url) {
+        return fetchRawJsonUrl(url, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private Result<String> fetchRawJsonUrl(String url, int connectTimeoutMs, int readTimeoutMs) {
         if (url == null) return Result.fail("Invalid URL.");
         String trimmed = url.trim();
         if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
@@ -361,8 +386,8 @@ public final class StremioClient {
                 }
                 conn = (HttpURLConnection) parsed.openConnection();
                 conn.setRequestMethod("GET");
-                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
@@ -703,7 +728,11 @@ public final class StremioClient {
             HttpURLConnection conn = null;
             boolean reusable = false;
             try {
-                conn = (HttpURLConnection) new URL(current).openConnection();
+                URL parsed = new URL(current);
+                if (!isSafeRedirectTarget(parsed)) {
+                    return Result.fail("Blocked private or reserved network address.");
+                }
+                conn = (HttpURLConnection) parsed.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(connectTimeoutMs);
                 conn.setReadTimeout(readTimeoutMs);
@@ -781,7 +810,9 @@ public final class StremioClient {
         if (lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd")) return "4K";
         if (lower.contains("1080p") || lower.contains("fhd")) return "1080p";
         if (lower.contains("720p")) return "720p";
+        if (lower.contains("576p")) return "576p";
         if (lower.contains("480p")) return "480p";
+        if (lower.contains("360p")) return "360p";
         return "Auto";
     }
 
@@ -808,31 +839,31 @@ public final class StremioClient {
     }
 
     private static final String[][] STREAM_LANG_PATTERNS = {
-        {"en", "(?<![a-z])(?:english|eng)(?![a-z])|[\\[\\(\\{\\|/]\\s*en\\s*[\\]\\)\\}\\|/]"},
-        {"bn", "(?<![a-z])(?:bengali|bangla|ben|ban)(?![a-z])|[\\[\\(\\{\\|/]\\s*bn\\s*[\\]\\)\\}\\|/]"},
-        {"hi", "(?<![a-z])(?:hindi|hin)(?![a-z])|[\\[\\(\\{\\|/]\\s*hi\\s*[\\]\\)\\}\\|/]"},
-        {"ta", "(?<![a-z])(?:tamil|tam)(?![a-z])|[\\[\\(\\{\\|/]\\s*ta\\s*[\\]\\)\\}\\|/]"},
-        {"te", "(?<![a-z])(?:telugu|tel)(?![a-z])|[\\[\\(\\{\\|/]\\s*te\\s*[\\]\\)\\}\\|/]"},
-        {"ml", "(?<![a-z])(?:malayalam|mal)(?![a-z])|[\\[\\(\\{\\|/]\\s*ml\\s*[\\]\\)\\}\\|/]"},
-        {"kn", "(?<![a-z])(?:kannada|kan)(?![a-z])|[\\[\\(\\{\\|/]\\s*kn\\s*[\\]\\)\\}\\|/]"},
-        {"pa", "(?<![a-z])(?:punjabi|pun)(?![a-z])|[\\[\\(\\{\\|/]\\s*pa\\s*[\\]\\)\\}\\|/]"},
-        {"ur", "(?<![a-z])(?:urdu|urd)(?![a-z])|[\\[\\(\\{\\|/]\\s*ur\\s*[\\]\\)\\}\\|/]"},
-        {"ar", "(?<![a-z])(?:arabic|ara)(?![a-z])|[\\[\\(\\{\\|/]\\s*ar\\s*[\\]\\)\\}\\|/]"},
-        {"tr", "(?<![a-z])(?:turkish|tur)(?![a-z])|[\\[\\(\\{\\|/]\\s*tr\\s*[\\]\\)\\}\\|/]"},
-        {"ja", "(?<![a-z])(?:japanese|jpn|jap)(?![a-z])|[\\[\\(\\{\\|/]\\s*ja\\s*[\\]\\)\\}\\|/]"},
-        {"ko", "(?<![a-z])(?:korean|kor)(?![a-z])|[\\[\\(\\{\\|/]\\s*ko\\s*[\\]\\)\\}\\|/]"},
-        {"es", "(?<![a-z])(?:spanish|espanol|español|latino|spa|esp)(?![a-z])|[\\[\\(\\{\\|/]\\s*es\\s*[\\]\\)\\}\\|/]"},
-        {"fr", "(?<![a-z])(?:french|francais|français|fre|fra)(?![a-z])|[\\[\\(\\{\\|/]\\s*fr\\s*[\\]\\)\\}\\|/]"},
-        {"de", "(?<![a-z])(?:german|deutsch|ger|deu)(?![a-z])|[\\[\\(\\{\\|/]\\s*de\\s*[\\]\\)\\}\\|/]"},
-        {"it", "(?<![a-z])(?:italian|italiano|ita)(?![a-z])|[\\[\\(\\{\\|/]\\s*it\\s*[\\]\\)\\}\\|/]"},
-        {"pt", "(?<![a-z])(?:portuguese|portugues|português|brazilian|pt[\\s._-]?br|por)(?![a-z])|[\\[\\(\\{\\|/]\\s*pt\\s*[\\]\\)\\}\\|/]"},
-        {"ru", "(?<![a-z])(?:russian|rus)(?![a-z])|[\\[\\(\\{\\|/]\\s*ru\\s*[\\]\\)\\}\\|/]"},
-        {"zh", "(?<![a-z])(?:chinese|mandarin|cantonese|chi|zho|cmn)(?![a-z])|[\\[\\(\\{\\|/]\\s*zh\\s*[\\]\\)\\}\\|/]"},
-        {"id", "(?<![a-z])(?:indonesian|bahasa\\s+indonesia|indo)(?![a-z])|[\\[\\(\\{\\|/]\\s*id\\s*[\\]\\)\\}\\|/]"},
-        {"th", "(?<![a-z])(?:thai|tha)(?![a-z])|[\\[\\(\\{\\|/]\\s*th\\s*[\\]\\)\\}\\|/]"},
-        {"vi", "(?<![a-z])(?:vietnamese|vie)(?![a-z])|[\\[\\(\\{\\|/]\\s*vi\\s*[\\]\\)\\}\\|/]"},
-        {"fa", "(?<![a-z])(?:persian|farsi|fas)(?![a-z])|[\\[\\(\\{\\|/]\\s*fa\\s*[\\]\\)\\}\\|/]"},
-        {"multi", "(?<![a-z])(?:dual[\\s._-]*audio|multi[\\s._-]*audio|multi[\\s._-]*lang|multi(?![\\s._-]*sub))(?![a-z])"},
+        {"en", "(?i)(?<![a-z])(?:english|eng)(?![a-z])|[\\[\\(\\{\\|/]\\s*en\\s*[\\]\\)\\}\\|/]"},
+        {"bn", "(?i)(?<![a-z])(?:bengali|bangla)(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:bn|ben|ban)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])(?:BEN|BAN)(?![A-Za-z])"},
+        {"hi", "(?i)(?<![a-z])(?:hindi|hin)(?![a-z])|[\\[\\(\\{\\|/]\\s*hi\\s*[\\]\\)\\}\\|/]"},
+        {"ta", "(?i)(?<![a-z])(?:tamil|tam)(?![a-z])|[\\[\\(\\{\\|/]\\s*ta\\s*[\\]\\)\\}\\|/]"},
+        {"te", "(?i)(?<![a-z])(?:telugu|tel)(?![a-z])|[\\[\\(\\{\\|/]\\s*te\\s*[\\]\\)\\}\\|/]"},
+        {"ml", "(?i)(?<![a-z])malayalam(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:ml|mal)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])MAL(?![A-Za-z])"},
+        {"kn", "(?i)(?<![a-z])(?:kannada|kan)(?![a-z])|[\\[\\(\\{\\|/]\\s*kn\\s*[\\]\\)\\}\\|/]"},
+        {"pa", "(?i)(?<![a-z])punjabi(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:pa|pun)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])PUN(?![A-Za-z])"},
+        {"ur", "(?i)(?<![a-z])(?:urdu|urd)(?![a-z])|[\\[\\(\\{\\|/]\\s*ur\\s*[\\]\\)\\}\\|/]"},
+        {"ar", "(?i)(?<![a-z])arabic(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:ar|ara)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])ARA(?![A-Za-z])"},
+        {"tr", "(?i)(?<![a-z])(?:turkish|tur)(?![a-z])|[\\[\\(\\{\\|/]\\s*tr\\s*[\\]\\)\\}\\|/]"},
+        {"ja", "(?i)(?<![a-z])(?:japanese|jpn|jap)(?![a-z])|[\\[\\(\\{\\|/]\\s*ja\\s*[\\]\\)\\}\\|/]"},
+        {"ko", "(?i)(?<![a-z])(?:korean|kor)(?![a-z])|[\\[\\(\\{\\|/]\\s*ko\\s*[\\]\\)\\}\\|/]"},
+        {"es", "(?i)(?<![a-z])(?:spanish|espanol|español|latino|spa|esp)(?![a-z])|[\\[\\(\\{\\|/]\\s*es\\s*[\\]\\)\\}\\|/]"},
+        {"fr", "(?i)(?<![a-z])(?:french|francais|français|fre|fra)(?![a-z])|[\\[\\(\\{\\|/]\\s*fr\\s*[\\]\\)\\}\\|/]"},
+        {"de", "(?i)(?<![a-z])(?:german|deutsch|ger|deu)(?![a-z])|[\\[\\(\\{\\|/]\\s*de\\s*[\\]\\)\\}\\|/]"},
+        {"it", "(?i)(?<![a-z])(?:italian|italiano|ita)(?![a-z])|[\\[\\(\\{\\|/]\\s*it\\s*[\\]\\)\\}\\|/]"},
+        {"pt", "(?i)(?<![a-z])(?:portuguese|portugues|português|brazilian|pt[\\s._-]?br)(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:pt|por)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])POR(?![A-Za-z])"},
+        {"ru", "(?i)(?<![a-z])(?:russian|rus)(?![a-z])|[\\[\\(\\{\\|/]\\s*ru\\s*[\\]\\)\\}\\|/]"},
+        {"zh", "(?i)(?<![a-z])(?:chinese|mandarin|cantonese|zho|cmn)(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:zh|chi)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])CHI(?![A-Za-z])"},
+        {"id", "(?i)(?<![a-z])(?:indonesian|bahasa\\s+indonesia)(?![a-z])|[\\[\\(\\{\\|/]\\s*(?:id|indo)\\s*[\\]\\)\\}\\|/]|(?-i)(?<![A-Za-z])INDO(?![A-Za-z])"},
+        {"th", "(?i)(?<![a-z])(?:thai|tha)(?![a-z])|[\\[\\(\\{\\|/]\\s*th\\s*[\\]\\)\\}\\|/]"},
+        {"vi", "(?i)(?<![a-z])(?:vietnamese|vie)(?![a-z])|[\\[\\(\\{\\|/]\\s*vi\\s*[\\]\\)\\}\\|/]"},
+        {"fa", "(?i)(?<![a-z])(?:persian|farsi|fas)(?![a-z])|[\\[\\(\\{\\|/]\\s*fa\\s*[\\]\\)\\}\\|/]"},
+        {"multi", "(?i)(?<![a-z])(?:dual[\\s._-]*audio|multi[\\s._-]*audio|multi[\\s._-]*lang|multi(?![\\s._-]*sub))(?![a-z])"},
     };
     private static final java.util.regex.Pattern[] COMPILED_LANG_PATTERNS;
     static {
@@ -844,10 +875,9 @@ public final class StremioClient {
 
     public static String detectLanguages(String label) {
         if (label == null || label.isEmpty()) return "";
-        String lower = label.toLowerCase(java.util.Locale.US);
         List<String> found = new ArrayList<>();
         for (int i = 0; i < STREAM_LANG_PATTERNS.length; i++) {
-            if (COMPILED_LANG_PATTERNS[i].matcher(lower).find()) {
+            if (COMPILED_LANG_PATTERNS[i].matcher(label).find()) {
                 String code = STREAM_LANG_PATTERNS[i][0];
                 if (!found.contains(code)) found.add(code);
             }

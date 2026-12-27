@@ -43,7 +43,9 @@ import {
   fetchStreamsFromAddons,
   fetchSubtitlesFromAddons,
   formatTimeSec,
+  getAddonBaseUrl,
   getCatalogGenreOptions,
+  normalizeManifestUrl,
   PUBLIC_SUGGESTED_ADDONS,
   testAddonConnection,
 } from '../lib/stremioClient';
@@ -51,6 +53,7 @@ import {
   DEFAULT_NUVIO_LAYOUT,
   loadNuvioLayout,
   loadRecentSearches,
+  sanitizeNuvioLayout,
   saveNuvioLayout,
   saveRecentSearches,
 } from '../lib/storage';
@@ -1071,10 +1074,11 @@ export function MobilePreview({
 
   const qualityRankValue = (q: string) => {
     const s = q.toLowerCase();
-    if (s.includes('2160') || s.includes('4k')) return 4;
-    if (s.includes('1080')) return 3;
-    if (s.includes('720')) return 2;
-    if (s.includes('480')) return 1;
+    if (s.includes('2160') || s.includes('4k')) return 5;
+    if (s.includes('1080')) return 4;
+    if (s.includes('720')) return 3;
+    if (s.includes('576') || s.includes('480')) return 2;
+    if (s.includes('360')) return 1;
     return 0;
   };
 
@@ -1158,8 +1162,8 @@ export function MobilePreview({
     }
     const maxGb = layoutPrefs.instantPlayMaxSizeGb ?? 0;
     const sizeBytes = stream.sizeBytes ?? stream.raw.behaviorHints?.videoSize ?? 0;
-    if (maxGb > 0 && sizeBytes > 0 && sizeBytes > maxGb * 1024 * 1024 * 1024) {
-      return false;
+    if (maxGb > 0) {
+      if (sizeBytes <= 0 || sizeBytes > maxGb * 1024 * 1024 * 1024) return false;
     }
     const prefLangs = getPreferredLanguagesList();
     if (layoutPrefs.instantPlayRequireLang && prefLangs.length > 0) {
@@ -1525,46 +1529,222 @@ export function MobilePreview({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}'));
-        if (parsed.layoutPrefs && typeof parsed.layoutPrefs === 'object') {
-          setLayoutPrefs((prev) => {
-            const incoming = parsed.layoutPrefs as Partial<NuvioLayoutPrefs>;
-            const nextQuals = Array.isArray(incoming.instantPlayQualities)
-              ? incoming.instantPlayQualities
-              : incoming.instantPlayMinQuality === '4k'
-              ? ['4k' as InstantPlayQualityKey]
-              : incoming.instantPlayMinQuality === '1080p'
-              ? (['4k', '1080p'] as InstantPlayQualityKey[])
-              : incoming.instantPlayMinQuality === '720p'
-              ? (['4k', '1080p', '720p'] as InstantPlayQualityKey[])
-              : prev.instantPlayQualities ?? [];
-            const nextAddons = Array.isArray(incoming.instantPlayAddons)
-              ? incoming.instantPlayAddons
-              : typeof incoming.instantPlayAddon === 'string' && incoming.instantPlayAddon.trim()
-              ? [incoming.instantPlayAddon.trim()]
-              : prev.instantPlayAddons ?? [];
-            const nextLangs = Array.isArray(incoming.instantPlayLanguages)
-              ? incoming.instantPlayLanguages
-              : prev.instantPlayLanguages ?? [];
-            return {
-              ...prev,
-              ...incoming,
-              instantPlayQualities: nextQuals,
-              instantPlayAddons: nextAddons,
-              instantPlayLanguages: nextLangs,
-              instantPlayRequireLang:
-                typeof incoming.instantPlayRequireLang === 'boolean'
-                  ? incoming.instantPlayRequireLang
-                  : prev.instantPlayRequireLang ?? false,
-            };
-          });
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          showNotice('Invalid backup JSON file');
+          return;
         }
-        if (Array.isArray(parsed.addons)) onAddonsChange(parsed.addons);
-        if (Array.isArray(parsed.library)) onLibraryChange(parsed.library);
-        if (Array.isArray(parsed.collections)) onCollectionsChange(parsed.collections);
-        if (Array.isArray(parsed.progressList)) onProgressChange(parsed.progressList);
-        if (parsed.watchedIds && typeof parsed.watchedIds === 'object') {
-          onWatchedChange(parsed.watchedIds);
+        const safeNormalize = (rawUrl: unknown): string | null => {
+          if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+          try {
+            return normalizeManifestUrl(rawUrl);
+          } catch {
+            return null;
+          }
+        };
+
+        const rawPrefs =
+          parsed.layoutPrefs && typeof parsed.layoutPrefs === 'object' && !Array.isArray(parsed.layoutPrefs)
+            ? parsed.layoutPrefs
+            : parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+            ? parsed.settings
+            : null;
+        if (rawPrefs) {
+          const mapped: Record<string, unknown> = { ...rawPrefs };
+          if (mapped.posterSize === undefined && typeof mapped.compactPosters === 'boolean') {
+            mapped.posterSize = mapped.compactPosters ? 'compact' : 'normal';
+          }
+          if (mapped.subSizeIdx === undefined && typeof mapped.subSize === 'number') {
+            mapped.subSizeIdx = mapped.subSize;
+          }
+          if (mapped.subColorIdx === undefined && typeof mapped.subColor === 'number') {
+            mapped.subColorIdx = mapped.subColor;
+          }
+          if (mapped.bufferMode === undefined && typeof mapped.buffer === 'number') {
+            mapped.bufferMode = mapped.buffer;
+          }
+          setLayoutPrefs((prev) => sanitizeNuvioLayout(mapped as Partial<NuvioLayoutPrefs>, prev));
         }
+
+        if (Array.isArray(parsed.addons)) {
+          const disabledSet = new Set<string>();
+          if (Array.isArray(parsed.disabledAddons)) {
+            for (const d of parsed.disabledAddons) {
+              const norm = safeNormalize(d);
+              if (norm) disabledSet.add(norm);
+            }
+          }
+          const seen = new Set<string>();
+          const nextAddons: InstalledAddon[] = [];
+          for (const entry of parsed.addons) {
+            if (typeof entry === 'string') {
+              const normUrl = safeNormalize(entry);
+              if (!normUrl || seen.has(normUrl)) continue;
+              seen.add(normUrl);
+              let host = 'Imported Addon';
+              try {
+                host = new URL(normUrl).hostname || host;
+              } catch {
+                // ignore
+              }
+              nextAddons.push({
+                manifestUrl: normUrl,
+                baseUrl: getAddonBaseUrl(normUrl),
+                manifest: { id: normUrl, version: '0.0.0', name: host },
+                installedAt: Date.now(),
+                enabled: !disabledSet.has(normUrl),
+              });
+            } else if (entry && typeof entry === 'object') {
+              const ao = entry as Partial<InstalledAddon>;
+              const normUrl = safeNormalize(ao.manifestUrl);
+              if (!normUrl || seen.has(normUrl)) continue;
+              if (
+                !ao.manifest ||
+                typeof ao.manifest.id !== 'string' ||
+                !ao.manifest.id.trim() ||
+                typeof ao.manifest.name !== 'string' ||
+                !ao.manifest.name.trim()
+              ) {
+                continue;
+              }
+              seen.add(normUrl);
+              nextAddons.push({
+                ...ao,
+                manifestUrl: normUrl,
+                baseUrl: getAddonBaseUrl(normUrl),
+                manifest: ao.manifest,
+                installedAt: typeof ao.installedAt === 'number' && Number.isFinite(ao.installedAt)
+                  ? ao.installedAt
+                  : Date.now(),
+                enabled: ao.enabled !== false && !disabledSet.has(normUrl),
+              });
+            }
+          }
+          if (nextAddons.length > 0 || parsed.addons.length === 0) {
+            onAddonsChange(nextAddons);
+          }
+        }
+
+        if (Array.isArray(parsed.library)) {
+          const validLib: LibraryEntry[] = [];
+          for (const item of parsed.library) {
+            if (!item || typeof item !== 'object') continue;
+            const id = typeof item.id === 'string' ? item.id.trim() : '';
+            if (!id) continue;
+            validLib.push({
+              id,
+              type: typeof item.type === 'string' && item.type.trim() ? item.type.trim() : 'movie',
+              name: typeof item.name === 'string' ? item.name : id,
+              poster: typeof item.poster === 'string' ? item.poster : undefined,
+              year: typeof item.year === 'string' ? item.year : undefined,
+              imdbRating: typeof item.imdbRating === 'string' ? item.imdbRating : undefined,
+              savedAt: typeof item.savedAt === 'number' && Number.isFinite(item.savedAt) ? item.savedAt : Date.now(),
+            });
+          }
+          onLibraryChange(validLib);
+        } else if (parsed.saved && typeof parsed.saved === 'object' && !Array.isArray(parsed.saved)) {
+          const validLib: LibraryEntry[] = [];
+          for (const rawItem of Object.values(parsed.saved)) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const item = rawItem as Record<string, unknown>;
+            const id = typeof item.id === 'string' ? item.id.trim() : '';
+            if (!id) continue;
+            validLib.push({
+              id,
+              type: typeof item.type === 'string' && item.type.trim() ? item.type.trim() : 'movie',
+              name: typeof item.name === 'string' ? item.name : id,
+              poster: typeof item.poster === 'string' ? item.poster : undefined,
+              year: typeof item.year === 'string' ? item.year : undefined,
+              imdbRating:
+                typeof item.rating === 'string'
+                  ? item.rating
+                  : typeof item.imdbRating === 'string'
+                  ? item.imdbRating
+                  : undefined,
+              savedAt: typeof item.savedAt === 'number' && Number.isFinite(item.savedAt) ? item.savedAt : Date.now(),
+            });
+          }
+          onLibraryChange(validLib);
+        }
+
+        if (Array.isArray(parsed.collections)) {
+          const validCols: CollectionFolder[] = [];
+          for (const col of parsed.collections) {
+            if (!col || typeof col !== 'object') continue;
+            const name = typeof col.name === 'string' ? col.name.trim() : '';
+            if (!name) continue;
+            const id = typeof col.id === 'string' && col.id.trim() ? col.id.trim() : `col_${Date.now()}_${validCols.length}`;
+            validCols.push({
+              id,
+              name,
+              items: Array.isArray(col.items) ? col.items.filter((i: unknown) => i && typeof i === 'object') : [],
+              createdAt: typeof col.createdAt === 'number' && Number.isFinite(col.createdAt) ? col.createdAt : Date.now(),
+              showOnHome: typeof col.showOnHome === 'boolean' ? col.showOnHome : true,
+            });
+          }
+          onCollectionsChange(validCols);
+        }
+
+        if (Array.isArray(parsed.progressList)) {
+          const validProgress: WatchProgressEntry[] = [];
+          for (const p of parsed.progressList) {
+            if (!p || typeof p !== 'object') continue;
+            const videoId = typeof p.videoId === 'string' && p.videoId.trim() ? p.videoId.trim() : '';
+            const metaId = typeof p.metaId === 'string' && p.metaId.trim() ? p.metaId.trim() : videoId;
+            if (!videoId && !metaId) continue;
+            validProgress.push({
+              metaId,
+              videoId: videoId || metaId,
+              type: typeof p.type === 'string' && p.type.trim() ? p.type.trim() : 'movie',
+              name: typeof p.name === 'string' ? p.name : metaId,
+              poster: typeof p.poster === 'string' ? p.poster : undefined,
+              episodeLabel: typeof p.episodeLabel === 'string' ? p.episodeLabel : undefined,
+              season: typeof p.season === 'number' && Number.isFinite(p.season) ? p.season : undefined,
+              episode: typeof p.episode === 'number' && Number.isFinite(p.episode) ? p.episode : undefined,
+              positionSec: Number.isFinite(Number(p.positionSec)) ? Math.max(0, Number(p.positionSec)) : 0,
+              durationSec: Number.isFinite(Number(p.durationSec)) ? Math.max(0, Number(p.durationSec)) : 0,
+              updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
+            });
+          }
+          onProgressChange(validProgress);
+        } else if (parsed.progress && typeof parsed.progress === 'object' && !Array.isArray(parsed.progress)) {
+          const validProgress: WatchProgressEntry[] = [];
+          for (const [key, rawItem] of Object.entries(parsed.progress)) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const p = rawItem as Record<string, unknown>;
+            const videoId = typeof p.videoId === 'string' && p.videoId.trim() ? p.videoId.trim() : key;
+            const metaId = typeof p.metaId === 'string' && p.metaId.trim() ? p.metaId.trim() : videoId;
+            if (!videoId) continue;
+            const posMs = Number(p.positionMs);
+            const durMs = Number(p.durationMs);
+            validProgress.push({
+              metaId,
+              videoId,
+              type: typeof p.type === 'string' && p.type.trim() ? p.type.trim() : 'movie',
+              name: typeof p.name === 'string' ? p.name : metaId,
+              poster: typeof p.poster === 'string' ? p.poster : undefined,
+              episodeLabel: typeof p.episodeLabel === 'string' ? p.episodeLabel : undefined,
+              positionSec: Number.isFinite(posMs) ? Math.max(0, Math.round(posMs / 1000)) : 0,
+              durationSec: Number.isFinite(durMs) ? Math.max(0, Math.round(durMs / 1000)) : 0,
+              updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : Date.now(),
+            });
+          }
+          onProgressChange(validProgress);
+        }
+
+        if (parsed.watchedIds && typeof parsed.watchedIds === 'object' && !Array.isArray(parsed.watchedIds)) {
+          const nextWatched: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(parsed.watchedIds)) {
+            if (k && v === true) nextWatched[k] = true;
+          }
+          onWatchedChange(nextWatched);
+        } else if (Array.isArray(parsed.watched)) {
+          const nextWatched: Record<string, boolean> = {};
+          for (const id of parsed.watched) {
+            if (typeof id === 'string' && id.trim()) nextWatched[id.trim()] = true;
+          }
+          onWatchedChange(nextWatched);
+        }
+
         showNotice('Backup restored');
       } catch {
         showNotice('Invalid backup JSON file');
@@ -4250,6 +4430,10 @@ export function MobilePreview({
                                   })}
                                 </div>
 
+                                <p className="text-[10.5px] text-[var(--yt-muted)] leading-snug">
+                                  When a size cap is set, streams with unknown size are skipped.
+                                </p>
+
                                 {(showCustomMaxSize || !isPresetSize) && (
                                   <div className="space-y-1 pt-0.5">
                                     <div className="flex items-center gap-1.5">
@@ -4312,7 +4496,7 @@ export function MobilePreview({
                                   <div className="space-y-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="min-w-0">
-                                        <p className="text-[13px] font-bold leading-tight">Preferred languages</p>
+                                        <p className="text-[13px] font-bold leading-tight">Instant Play stream language</p>
                                         <p className="text-[10.5px] text-[var(--yt-muted)] leading-snug mt-0.5">
                                           Prioritized in order; falls back to others
                                         </p>
@@ -4558,7 +4742,7 @@ export function MobilePreview({
                               />
 
                               <p className="text-[10.5px] text-[var(--yt-muted)] leading-snug">
-                                Priority order: Preferred addons → Preferred languages → Quality priority → Stream sorting. If no stream meets your rules, or if Wi-Fi only blocks it, the details page opens automatically.
+                                Priority order: Preferred addons → Stream language → Quality priority → Stream sorting. If no stream meets your rules, or if Wi-Fi only blocks it, the details page opens automatically.
                               </p>
                             </>
                           );
@@ -4578,12 +4762,12 @@ export function MobilePreview({
 
                     return (
                       <>
-                        <SettingsSectionHeader title="Preferred languages" />
+                        <SettingsSectionHeader title="Default track languages" />
                         <SettingsCard className="px-3 py-1">
                           <SettingsNavRow
                             glyph="♪"
                             title="Audio language"
-                            subtitle="Default track when multiple languages exist"
+                            subtitle="Default audio track"
                             value={getLanguageLabel(layoutPrefs.audioLang)}
                             isDark={isDarkPreview}
                             onClick={() => setLanguagePicker('audio')}
@@ -4592,7 +4776,7 @@ export function MobilePreview({
                           <SettingsNavRow
                             glyph="CC"
                             title="Subtitle language"
-                            subtitle="Auto-selected track & addon subtitle order"
+                            subtitle="Default subtitle track"
                             value={getLanguageLabel(layoutPrefs.subLang)}
                             isDark={isDarkPreview}
                             onClick={() => setLanguagePicker('sub')}

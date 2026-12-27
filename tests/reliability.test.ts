@@ -6,8 +6,20 @@ import { join } from 'node:path';
 
 import { ANDROID_SOURCE_FILES, ANDROID_SOURCES_SNAPSHOT } from '../src/lib/androidSourcesSnapshot';
 import { generateMorpheRepoFiles } from '../src/lib/morpheRepoGenerator';
-import { addonSupportsResource, detectStreamLanguages, normalizeManifestUrl } from '../src/lib/stremioClient';
-import { DEFAULT_PATCH_CONFIG, loadNuvioLayout, saveNuvioLayout } from '../src/lib/storage';
+import {
+  addonSupportsResource,
+  detectStreamLanguages,
+  normalizeManifestUrl,
+  parseStreamQuality,
+  parseStreamSizeBytes,
+} from '../src/lib/stremioClient';
+import {
+  DEFAULT_NUVIO_LAYOUT,
+  DEFAULT_PATCH_CONFIG,
+  loadNuvioLayout,
+  sanitizeNuvioLayout,
+  saveNuvioLayout,
+} from '../src/lib/storage';
 
 test('generated Morphe patch uses the lifecycle-backed launcher hook', () => {
   const files = generateMorpheRepoFiles({
@@ -160,7 +172,8 @@ test('generated Android sources include configurable Instant Play rules and fall
   assert.match(activity.content, /Instant Play \(Skip Details\)/);
   assert.match(activity.content, /Applicable qualities/);
   assert.match(activity.content, /Quality priority/);
-  assert.match(activity.content, /Preferred languages/);
+  assert.match(activity.content, /Default track languages/);
+  assert.match(activity.content, /Instant Play stream language/);
   assert.match(activity.content, /Require preferred language/);
   assert.match(activity.content, /showInstantPlayLanguagePicker\(/);
   assert.match(activity.content, /instantPlayQualityPriority\(/);
@@ -218,4 +231,178 @@ test('storage preserves custom Instant Play quality and language priority order'
     (globalThis as { localStorage?: Storage }).localStorage = origLS;
   }
 });
+
+test('detectStreamLanguages rejects short-word title collisions while matching tags and ALL-CAPS codes', () => {
+  assert.deepEqual(detectStreamLanguages('Ben 10 (2005) 1080p WEB-DL'), []);
+  assert.deepEqual(detectStreamLanguages('Ben-Hur 1959 1080p'), []);
+  assert.deepEqual(detectStreamLanguages('El Mal (2024) 1080p'), []);
+  assert.deepEqual(detectStreamLanguages('Bad Pun 2024 1080p'), []);
+  assert.deepEqual(detectStreamLanguages('Gracias por todo 2024 1080p'), []);
+  assert.deepEqual(detectStreamLanguages('Movie.2024.1080p.BEN.mkv'), ['bn']);
+  assert.deepEqual(detectStreamLanguages('Movie 2024 [ben] 1080p'), ['bn']);
+  assert.deepEqual(detectStreamLanguages('Movie 2024 (MAL) 1080p'), ['ml']);
+  assert.deepEqual(detectStreamLanguages('Movie 2024 | Por | 1080p'), ['pt']);
+  assert.deepEqual(detectStreamLanguages('Movie 2024 INDO 1080p'), ['id']);
+  assert.deepEqual(detectStreamLanguages('Movie 2024 [chi] 1080p'), ['zh']);
+});
+
+test('parseStreamQuality matches Android without misclassifying DTS-HD or SD words', () => {
+  assert.equal(parseStreamQuality('Movie.2024.1080p.DTS-HD.MA.mkv'), '1080p');
+  assert.equal(parseStreamQuality('Movie.2024.DTS-HD.mkv'), 'Auto');
+  assert.equal(parseStreamQuality('Movie.2024.SD.Card.mkv'), 'Auto');
+  assert.equal(parseStreamQuality('Movie.2024.576p.PAL.mkv'), '576p');
+  assert.equal(parseStreamQuality('Movie.2024.360p.WEB.mp4'), '360p');
+  assert.equal(parseStreamQuality('Movie.2024.2160p.UHD.mkv'), '4K');
+});
+
+test('parseStreamSizeBytes enforces 20 MB floor, parses commas, and prefers disk-icon size', () => {
+  const MB = 1024 ** 2;
+  const GB = 1024 ** 3;
+  assert.equal(parseStreamSizeBytes('Subtitles 5 MB srt'), undefined);
+  assert.equal(parseStreamSizeBytes('Video bitrate 15 Mbps'), undefined);
+  assert.equal(parseStreamSizeBytes('Movie 1,450 MB'), 1450 * MB);
+  assert.equal(parseStreamSizeBytes('Season pack 45 GB · 💾 2.5 GB'), 2.5 * GB);
+  assert.equal(parseStreamSizeBytes('Movie 500 MB', 1024), 500 * MB);
+});
+
+test('sanitizeNuvioLayout clamps invalid values and preserves valid priority order', () => {
+  const cleaned = sanitizeNuvioLayout(
+    {
+      shelfRows: 99 as 1,
+      bufferMode: -1 as 1,
+      doubleTapSeekSec: 999 as 10,
+      hostTheme: 'invalid' as 'youtube',
+      instantPlayMaxSizeGb: 9999,
+      instantPlayQualities: ['bad' as '4k', '1080p', '1080p', '720p'],
+      instantPlayLanguages: ['EN', 'en', ' ', 'bn'],
+    },
+    DEFAULT_NUVIO_LAYOUT
+  );
+  assert.equal(cleaned.shelfRows, DEFAULT_NUVIO_LAYOUT.shelfRows);
+  assert.equal(cleaned.bufferMode, DEFAULT_NUVIO_LAYOUT.bufferMode);
+  assert.equal(cleaned.doubleTapSeekSec, DEFAULT_NUVIO_LAYOUT.doubleTapSeekSec);
+  assert.equal(cleaned.hostTheme, DEFAULT_NUVIO_LAYOUT.hostTheme);
+  assert.equal(cleaned.instantPlayMaxSizeGb, 200);
+  assert.deepEqual(cleaned.instantPlayQualities, ['1080p', '720p']);
+  assert.deepEqual(cleaned.instantPlayLanguages, ['en', 'bn']);
+});
+
+test('Android sources include Section 1 reliability and parity fixes', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
+  const addonStore = byName('AddonStore.java');
+  assert.match(addonStore, /consumeDecryptError\(\)/);
+  assert.match(addonStore, /resetEncryptedStore\(\)/);
+  assert.match(addonStore, /getDisabledUrls\(\)/);
+
+  const poster = byName('PosterLoader.java');
+  assert.match(poster, /stopAllAnimated\(\)/);
+  assert.doesNotMatch(poster, /if \(files\.length < 40\) return;/);
+
+  const player = byName('YouTubeStyledPlayerActivity.java');
+  assert.match(player, /fallback\.reset\(\)/);
+
+  const library = byName('LibraryStore.java');
+  assert.match(library, /"disabledAddons"/);
+  assert.match(library, /"importedCollections"/);
+  assert.match(library, /safeIdHash\(/);
+  assert.match(library, /resolveRelativeUrl\(/);
+  assert.match(library, /settings\.has\("posterSize"\)/);
+
+  const activity = byName('StremioActivity.java');
+  assert.match(activity, /consumeDecryptError\(\)/);
+  assert.match(activity, /PosterLoader\.stopAllAnimated\(\)/);
+  assert.match(activity, /res\.error/);
+});
+
+test('Section 2 UX, branding, redaction, size-cap, and download extension fixes are in place', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
+  const addonStore = byName('AddonStore.java');
+  assert.match(addonStore, /shouldMaskPathSegment\(/);
+  assert.doesNotMatch(addonStore, /A-Za-z0-9_=%:-\]\+\{14,/);
+
+  const ext = byName('StremioExtension.java');
+  assert.doesNotMatch(ext, /"Stremio: could not detect/);
+  assert.doesNotMatch(ext, /"Could not open Stremio/);
+  assert.match(ext, /"TubeStream: could not detect/);
+  assert.match(ext, /"Could not open TubeStream/);
+  assert.match(ext, /Menu\.CATEGORY_SECONDARY, "TubeStream"/);
+
+  const activity = byName('StremioActivity.java');
+  assert.match(activity, /if \(sc\.sizeBytes <= 0\) return false;/);
+  assert.match(activity, /probeVideoExtension\(/);
+  assert.match(activity, /detectVideoExtensionFromUrl\(/);
+  assert.match(activity, /import java\.net\.HttpURLConnection;/);
+  assert.match(activity, /import java\.net\.URL;/);
+  assert.doesNotMatch(activity, /bgExecutor/);
+
+  const patchKt = readFileSync(
+    join(process.cwd(), 'morphe-patch/patches/src/main/kotlin/app/tubestream/youtube/stremio/StremioPatch.kt'),
+    'utf8'
+  );
+  assert.match(patchKt, /name = "TubeStream inside YouTube"/);
+  assert.match(patchKt, /with TubeStream UI/);
+  assert.match(patchKt, /addString\("tubestream_tab_label", "TubeStream"\)/);
+
+  const compat = readFileSync(join(process.cwd(), 'src/components/CompatibilityView.tsx'), 'utf8');
+  assert.doesNotMatch(compat, /leftmost-child geometry/);
+
+  const genPatch = byName('StremioPatch.kt');
+  assert.match(genPatch, /name = "TubeStream inside YouTube"/);
+  assert.match(genPatch, /addString\("tubestream_tab_label", "TubeStream"\)/);
+});
+
+test('Section 3 security, reliability, cache, and lifecycle safeguards are in place', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
+
+  const client = byName('StremioClient.java');
+  assert.match(client, /LruCache<String, String> COLLECTIONS_RAW_CACHE = new LruCache<>\(24\)/);
+  assert.match(client, /LruCache<String, Long> COLLECTIONS_MISS_CACHE = new LruCache<>\(64\)/);
+  assert.match(client, /PROBE_CONNECT_TIMEOUT_MS/);
+  assert.match(client, /deadBaseHost/);
+  assert.ok((client.match(/isSafeRedirectTarget\(parsed\)/g) ?? []).length >= 2);
+
+  const poster = byName('PosterLoader.java');
+  assert.match(poster, /CACHE_GEN/);
+  assert.match(poster, /isSafeRedirectTarget\(parsed\)/);
+  assert.match(poster, /IN_FLIGHT\.clear\(\)/);
+  assert.match(poster, /IN_FLIGHT_ANIM\.clear\(\)/);
+
+  const ext = byName('StremioExtension.java');
+  assert.match(ext, /removeOnGlobalLayoutListener/);
+  assert.match(ext, /onViewDetachedFromWindow/);
+  assert.match(ext, /lastToolbarBindMs/);
+
+  const bridge = byName('HostUiBridge.java');
+  assert.match(bridge, /WindowInsetsController/);
+  assert.match(bridge, /Build\.VERSION\.SDK_INT < 35/);
+
+  const player = byName('YouTubeStyledPlayerActivity.java');
+  assert.match(player, /HostUiBridge\.setActiveSession\(/);
+  assert.match(player, /HostUiBridge\.clearActiveSession\(\)/);
+
+  const server = readFileSync(join(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(server, /Blocked HTTPS-to-HTTP redirect/);
+  assert.ok((server.match(/upstream\.body\?\.cancel\(\)/g) ?? []).length >= 2);
+  assert.match(server, /upstream\.status === 429/);
+
+  const webClient = readFileSync(join(process.cwd(), 'src/lib/stremioClient.ts'), 'utf8');
+  assert.match(webClient, /MAX_CATALOG_CACHE_KEYS/);
+  assert.match(webClient, /pruneCatalogCache\(/);
+});
+
 

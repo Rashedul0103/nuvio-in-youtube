@@ -107,15 +107,25 @@ public final class StremioExtension {
             });
             if (ATTACHED_ACTIVITIES.add(activity)) {
                 final WeakReference<Activity> ref = new WeakReference<>(activity);
-                decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                final WeakReference<View> decorRef = new WeakReference<>(decor);
+                final android.view.ViewTreeObserver.OnGlobalLayoutListener[] holder =
+                    new android.view.ViewTreeObserver.OnGlobalLayoutListener[1];
+                holder[0] = () -> {
                     Activity act = ref.get();
-                    if (act == null || act.isFinishing() || act.isDestroyed()) return;
+                    if (act == null || act.isFinishing() || act.isDestroyed()) {
+                        View d = decorRef.get();
+                        if (d != null && d.getViewTreeObserver().isAlive() && holder[0] != null) {
+                            d.getViewTreeObserver().removeOnGlobalLayoutListener(holder[0]);
+                        }
+                        return;
+                    }
                     installLogoTouchInterceptor(act);
                     long now = SystemClock.elapsedRealtime();
                     if (now - lastBindElapsedMs < 350L) return;
                     lastBindElapsedMs = now;
                     bindLogoInActivityRoot(act);
-                });
+                };
+                decor.getViewTreeObserver().addOnGlobalLayoutListener(holder[0]);
             }
             Log.d(TAG, "Hook attached to " + clsName);
         } catch (Throwable t) {
@@ -135,10 +145,38 @@ public final class StremioExtension {
             }
 
             if (WATCHED_TOOLBARS.add(toolbar)) {
-                toolbar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                    if (r - l > 0) bindTopLeftLogoSafely(toolbar);
+                final WeakReference<ViewGroup> tbRef = new WeakReference<>(toolbar);
+                final long[] lastToolbarBindMs = {0L};
+                final View.OnLayoutChangeListener layoutChangeListener = (v, l, t, r, b, ol, ot, or, ob) -> {
+                    ViewGroup tb = tbRef.get();
+                    if (tb == null || r - l <= 0) return;
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastToolbarBindMs[0] < 350L) return;
+                    lastToolbarBindMs[0] = now;
+                    bindTopLeftLogoSafely(tb);
+                };
+                final android.view.ViewTreeObserver.OnGlobalLayoutListener globalListener = () -> {
+                    ViewGroup tb = tbRef.get();
+                    if (tb == null) return;
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastToolbarBindMs[0] < 350L) return;
+                    lastToolbarBindMs[0] = now;
+                    bindTopLeftLogoSafely(tb);
+                };
+                toolbar.addOnLayoutChangeListener(layoutChangeListener);
+                toolbar.getViewTreeObserver().addOnGlobalLayoutListener(globalListener);
+                toolbar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {}
+                    @Override public void onViewDetachedFromWindow(View v) {
+                        v.removeOnLayoutChangeListener(layoutChangeListener);
+                        if (v.getViewTreeObserver().isAlive()) {
+                            v.getViewTreeObserver().removeOnGlobalLayoutListener(globalListener);
+                        }
+                        v.removeOnAttachStateChangeListener(this);
+                        ViewGroup tb = tbRef.get();
+                        if (tb != null) WATCHED_TOOLBARS.remove(tb);
+                    }
                 });
-                toolbar.getViewTreeObserver().addOnGlobalLayoutListener(() -> bindTopLeftLogoSafely(toolbar));
             }
             toolbar.post(() -> bindTopLeftLogoSafely(toolbar));
         } catch (Throwable ignored) {}
@@ -461,7 +499,7 @@ public final class StremioExtension {
         Log.d(TAG, "Logo tap ignored: top bar not detected");
         if (missedHeaderReported) return;
         missedHeaderReported = true;
-        Toast.makeText(activity, "Stremio: could not detect YouTube's top bar.", Toast.LENGTH_LONG).show();
+        Toast.makeText(activity, "TubeStream: could not detect YouTube's top bar.", Toast.LENGTH_LONG).show();
     }
 
     private static boolean isInsideTopLeftZone(View view, int maxRight, int minY, int maxY) {
@@ -520,7 +558,7 @@ public final class StremioExtension {
             if (!(menuHost instanceof Menu menu)) return;
             if (menu.findItem(MENU_ID_STREMIO) != null) return;
 
-            MenuItem item = menu.add(Menu.NONE, MENU_ID_STREMIO, Menu.CATEGORY_SECONDARY, "Stremio");
+            MenuItem item = menu.add(Menu.NONE, MENU_ID_STREMIO, Menu.CATEGORY_SECONDARY, "TubeStream");
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
             Context ctx = lastHostContext.get();
             if (ctx != null) {
@@ -806,7 +844,7 @@ public final class StremioExtension {
             try {
                 Toast.makeText(
                     context,
-                    "Could not open Stremio (" + t.getClass().getSimpleName() + ").",
+                    "Could not open TubeStream (" + t.getClass().getSimpleName() + ").",
                     Toast.LENGTH_SHORT
                 ).show();
             } catch (Throwable ignored) {}

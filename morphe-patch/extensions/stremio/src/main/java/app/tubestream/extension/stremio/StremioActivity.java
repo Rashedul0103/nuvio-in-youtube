@@ -60,6 +60,8 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -635,6 +637,7 @@ public final class StremioActivity extends Activity {
         super.onPause();
         main.removeCallbacks(heroAutoAdvance);
         main.removeCallbacks(downloadsPollRunnable);
+        PosterLoader.stopAllAnimated();
         if (pendingSearchRunnable != null) {
             main.removeCallbacks(pendingSearchRunnable);
             pendingSearchRunnable = null;
@@ -676,7 +679,7 @@ public final class StremioActivity extends Activity {
 
         if (requestCode == REQ_EXPORT_BACKUP) {
             safeExec(() -> {
-                String json = libraryStore.exportBackupJson(addonStore.getManifestUrls());
+                String json = libraryStore.exportBackupJson(addonStore.getManifestUrls(), addonStore.getDisabledUrls());
                 boolean ok = false;
                 try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                     if (out != null) {
@@ -755,6 +758,17 @@ public final class StremioActivity extends Activity {
             bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
         }
         List<String> urls = addonStore.getManifestUrls();
+        if (addonStore.consumeDecryptError() && !isFinishing() && !isDestroyed()) {
+            new AlertDialog.Builder(this)
+                .setTitle("Encrypted addon list unreadable")
+                .setMessage("Android's encryption key for your saved addons is no longer available (for example, after restoring a backup or changing your device lock). Reset to restore Cinemeta or import a backup JSON in Settings.")
+                .setPositiveButton("Reset addons", (d, w) -> {
+                    addonStore.resetEncryptedStore();
+                    reloadAddonsAndRender();
+                })
+                .setNegativeButton("Later", null)
+                .show();
+        }
 
         safeExec(() -> {
             // 1. Draw straight away from saved manifests when every addon has one
@@ -869,6 +883,7 @@ public final class StremioActivity extends Activity {
         if (!"library".equals(tab)) {
             main.removeCallbacks(downloadsPollRunnable);
         }
+        PosterLoader.stopAllAnimated();
         finishPullToRefresh();
         renderBottomNav();
         renderActiveTab();
@@ -2485,7 +2500,10 @@ public final class StremioActivity extends Activity {
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (init) { init = false; return; }
                 discoverSort = sortKeys[pos];
-                loadDiscoverGrid(gridSlot, catalogs.get(discoverCatalogIdx));
+                if (catalogs.isEmpty()) return;
+                int safeIdx = Math.max(0, Math.min(discoverCatalogIdx, catalogs.size() - 1));
+                discoverCatalogIdx = safeIdx;
+                loadDiscoverGrid(gridSlot, catalogs.get(safeIdx));
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -2514,12 +2532,24 @@ public final class StremioActivity extends Activity {
             } else if ("newest".equals(sort)) {
                 list.sort((a, b) -> Integer.compare(parseYear(b.optString("releaseInfo", "0")), parseYear(a.optString("releaseInfo", "0"))));
             }
+            final String errMsg = (res.data == null && res.error != null) ? res.error : null;
             main.post(() -> {
                 if (isFinishing() || isDestroyed() || !"search".equals(activeTab)
                     || requestId != discoverGeneration) return;
                 gridSlot.removeAllViews();
                 if (list.isEmpty()) {
-                    gridSlot.addView(label("No titles found for this filter.", 13, false, textSecondary));
+                    if (errMsg != null && !errMsg.isEmpty()) {
+                        gridSlot.addView(label("Couldn't load " + ref.label + ": " + errMsg, 13, false, textSecondary));
+                        Button retry = outlineButton("Retry");
+                        retry.setOnClickListener(v -> loadDiscoverGrid(gridSlot, ref));
+                        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
+                        );
+                        rlp.setMargins(0, dp(8), 0, 0);
+                        gridSlot.addView(retry, rlp);
+                    } else {
+                        gridSlot.addView(label("No titles found for this filter.", 13, false, textSecondary));
+                    }
                     return;
                 }
                 renderPosterGrid(gridSlot, list.subList(0, Math.min(list.size(), 30)), ref.type, null);
@@ -3396,17 +3426,17 @@ public final class StremioActivity extends Activity {
     }
 
     private void renderLanguagePage() {
-        bodyContainer.addView(sectionHeader("Preferred languages"));
+        bodyContainer.addView(sectionHeader("Default track languages"));
         LinearLayout langCard = settingsCard();
         langCard.setPadding(dp(12), dp(4), dp(12), dp(4));
         langCard.addView(settingsNavRow(
-            "♪", "Audio language", "Default track when multiple languages exist",
+            "♪", "Audio language", "Default audio track",
             languageLabel(libraryStore.getAudioLang()), null,
             () -> pickLanguage("Audio language", false)
         ));
         langCard.addView(divider());
         langCard.addView(settingsNavRow(
-            "CC", "Subtitle language", "Auto-selected track & addon subtitle order",
+            "CC", "Subtitle language", "Default subtitle track",
             languageLabel(libraryStore.getSubLang()), null,
             () -> pickLanguage("Subtitle language", true)
         ));
@@ -3758,17 +3788,20 @@ public final class StremioActivity extends Activity {
         refreshSizeButtons.run();
         instantCard.addView(sizeRow);
         instantCard.addView(customSizeReadout);
+        TextView sizeCapHint = label("When a size cap is set, streams with unknown size are skipped.", 11, false, textSecondary);
+        sizeCapHint.setPadding(0, dp(4), 0, 0);
+        instantCard.addView(sizeCapHint);
         instantCard.addView(spacer(10));
         instantCard.addView(divider());
         instantCard.addView(spacer(8));
 
-        // Preferred languages priority queue
+        // Instant Play stream language priority queue
         LinearLayout langHead = new LinearLayout(this);
         langHead.setOrientation(LinearLayout.HORIZONTAL);
         langHead.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout langTexts = new LinearLayout(this);
         langTexts.setOrientation(LinearLayout.VERTICAL);
-        langTexts.addView(label("Preferred languages", 13, true, textPrimary));
+        langTexts.addView(label("Instant Play stream language", 13, true, textPrimary));
         langTexts.addView(label("Prioritized in order; falls back to others", 11, false, textSecondary));
         langHead.addView(langTexts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button addLangBtn = outlineButton("+ Add lang");
@@ -3966,7 +3999,7 @@ public final class StremioActivity extends Activity {
         ));
 
         TextView instantNote = label(
-            "Priority order: Preferred addons → Preferred languages → Quality priority → Stream sorting. If no stream meets your rules, or if Wi-Fi only blocks it, the details page opens automatically.",
+            "Priority order: Preferred addons → Stream language → Quality priority → Stream sorting. If no stream meets your rules, or if Wi-Fi only blocks it, the details page opens automatically.",
             11, false, textSecondary
         );
         instantNote.setPadding(0, dp(4), 0, 0);
@@ -5559,7 +5592,8 @@ public final class StremioActivity extends Activity {
             String qKey = instantPlayQualityKey(sc.quality);
             if (!allowedQualities.contains(qKey)) return false;
         }
-        if (maxSizeGb > 0.0 && sc.sizeBytes > 0) {
+        if (maxSizeGb > 0.0) {
+            if (sc.sizeBytes <= 0) return false;
             long maxBytes = Math.round(maxSizeGb * 1024.0 * 1024.0 * 1024.0);
             if (sc.sizeBytes > maxBytes) return false;
         }
@@ -7224,8 +7258,33 @@ public final class StremioActivity extends Activity {
             Toast.makeText(this, "Download manager unavailable on this device.", Toast.LENGTH_SHORT).show();
             return;
         }
+        String urlExt = detectVideoExtensionFromUrl(url);
+        if (urlExt != null) {
+            enqueueDownload(dm, sc, url, title, episodeLabel, urlExt);
+            return;
+        }
+        Toast.makeText(this, "Checking file type…", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            String detectedExt = probeVideoExtension(url, sc.proxyHeadersJson);
+            if (detectedExt == null) detectedExt = detectVideoExtensionFromText(sc.title);
+            final String finalExt = detectedExt != null ? detectedExt : ".mp4";
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                enqueueDownload(dm, sc, url, title, episodeLabel, finalExt);
+            });
+        });
+    }
+
+    private void enqueueDownload(
+        DownloadManager dm,
+        StremioClient.StreamCandidate sc,
+        String url,
+        String title,
+        String episodeLabel,
+        String resolvedExt
+    ) {
         try {
-            String fileName = buildDownloadFileName(title, episodeLabel, sc.quality, url);
+            String fileName = buildDownloadFileName(title, episodeLabel, sc.quality, url, resolvedExt);
             DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
             req.setTitle(fileName);
             req.setDescription(sc.addonName != null && !sc.addonName.isEmpty() ? sc.addonName : "TubeStream download");
@@ -7284,6 +7343,100 @@ public final class StremioActivity extends Activity {
         }
     }
 
+    private static String detectVideoExtensionFromUrl(String url) {
+        if (url == null || url.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            String fromPath = detectVideoExtensionFromPath(path);
+            if (fromPath != null) return fromPath;
+            for (String key : new String[]{"filename", "file", "name", "ext"}) {
+                String val = uri.getQueryParameter(key);
+                String fromParam = detectVideoExtensionFromPath(val);
+                if (fromParam != null) return fromParam;
+                if (val != null) {
+                    String lv = val.trim().toLowerCase(java.util.Locale.US);
+                    if (!lv.startsWith(".")) lv = "." + lv;
+                    if (isKnownVideoExt(lv)) return lv;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static String detectVideoExtensionFromPath(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        String lp = raw.toLowerCase(java.util.Locale.US);
+        int q = lp.indexOf('?');
+        if (q >= 0) lp = lp.substring(0, q);
+        for (String candidate : new String[]{".mkv", ".mp4", ".webm", ".avi", ".mov", ".ts"}) {
+            if (lp.endsWith(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static boolean isKnownVideoExt(String ext) {
+        return ".mkv".equals(ext) || ".mp4".equals(ext) || ".webm".equals(ext)
+            || ".avi".equals(ext) || ".mov".equals(ext) || ".ts".equals(ext);
+    }
+
+    private static String detectVideoExtensionFromText(String text) {
+        if (text == null || text.isEmpty()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("\\.(mkv|mp4|webm|avi|mov|ts)(?![A-Za-z0-9])", java.util.regex.Pattern.CASE_INSENSITIVE)
+            .matcher(text);
+        if (m.find()) return "." + m.group(1).toLowerCase(java.util.Locale.US);
+        return null;
+    }
+
+    private static String probeVideoExtension(String url, String proxyHeadersJson) {
+        if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) return null;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.setInstanceFollowRedirects(false);
+            if (proxyHeadersJson != null && !proxyHeadersJson.isEmpty()) {
+                JSONObject headers = new JSONObject(proxyHeadersJson);
+                Iterator<String> keys = headers.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if (k == null) continue;
+                    String lk = k.trim().toLowerCase(java.util.Locale.US);
+                    if (lk.isEmpty() || "host".equals(lk) || "content-length".equals(lk) || "connection".equals(lk)) {
+                        continue;
+                    }
+                    String v = headers.optString(k, "");
+                    if (!v.isEmpty()) conn.setRequestProperty(k.trim(), v);
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                String disp = conn.getHeaderField("Content-Disposition");
+                if (disp != null && !disp.isEmpty()) {
+                    String fromDisp = detectVideoExtensionFromText(disp);
+                    if (fromDisp != null) return fromDisp;
+                }
+                String ct = conn.getContentType();
+                if (ct != null) {
+                    String lct = ct.toLowerCase(java.util.Locale.US);
+                    if (lct.contains("matroska") || lct.contains("mkv")) return ".mkv";
+                    if (lct.contains("webm")) return ".webm";
+                    if (lct.contains("quicktime")) return ".mov";
+                    if (lct.contains("x-msvideo") || lct.contains("avi")) return ".avi";
+                    if (lct.contains("mp2t")) return ".ts";
+                    if (lct.contains("mp4")) return ".mp4";
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
     private static boolean isAdaptivePlaylistUrl(String url) {
         String lower = url.toLowerCase();
         int q = lower.indexOf('?');
@@ -7294,6 +7447,16 @@ public final class StremioActivity extends Activity {
     }
 
     private static String buildDownloadFileName(String title, String episodeLabel, String quality, String url) {
+        return buildDownloadFileName(title, episodeLabel, quality, url, null);
+    }
+
+    private static String buildDownloadFileName(
+        String title,
+        String episodeLabel,
+        String quality,
+        String url,
+        String resolvedExt
+    ) {
         StringBuilder name = new StringBuilder();
         name.append(title != null && !title.trim().isEmpty() ? title.trim() : "video");
         if (episodeLabel != null && !episodeLabel.trim().isEmpty()) {
@@ -7312,19 +7475,10 @@ public final class StremioActivity extends Activity {
         if (sanitized.length() > 80) sanitized = sanitized.substring(0, 80).trim();
         if (sanitized.isEmpty()) sanitized = "video";
 
-        String ext = ".mp4";
-        try {
-            String path = Uri.parse(url).getPath();
-            if (path != null) {
-                String lp = path.toLowerCase();
-                for (String candidate : new String[]{".mkv", ".mp4", ".webm", ".avi", ".mov", ".ts"}) {
-                    if (lp.endsWith(candidate)) {
-                        ext = candidate;
-                        break;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
+        String ext = (resolvedExt != null && isKnownVideoExt(resolvedExt))
+            ? resolvedExt
+            : detectVideoExtensionFromUrl(url);
+        if (ext == null) ext = ".mp4";
         return sanitized + ext;
     }
 
@@ -8047,10 +8201,11 @@ public final class StremioActivity extends Activity {
     }
 
     private int qualityRank(String q) {
-        if ("4K".equals(q)) return 4;
-        if ("1080p".equals(q)) return 3;
-        if ("720p".equals(q)) return 2;
-        if ("480p".equals(q)) return 1;
+        if ("4K".equals(q)) return 5;
+        if ("1080p".equals(q)) return 4;
+        if ("720p".equals(q)) return 3;
+        if ("576p".equals(q) || "480p".equals(q)) return 2;
+        if ("360p".equals(q)) return 1;
         return 0;
     }
 

@@ -64,7 +64,7 @@ internal val stremioResourcePatch = resourcePatch(
                 el.textContent = value
                 resources.appendChild(el)
             }
-            addString("tubestream_tab_label", "Stremio")
+            addString("tubestream_tab_label", "TubeStream")
             addString("tubestream_addon_error", "Addon unavailable. YouTube playback is unaffected.")
         }
     }
@@ -72,8 +72,8 @@ internal val stremioResourcePatch = resourcePatch(
 
 @Suppress("unused")
 val stremioIntegrationPatch = bytecodePatch(
-    name = "Stremio inside YouTube",
-    description = "Stremio addon browser with Nuvio UI, Media3 ExoPlayer, caching, and backup/restore.",
+    name = "TubeStream inside YouTube",
+    description = "Stremio addon browser with TubeStream UI, Media3 ExoPlayer, caching, and backup/restore.",
     default = true
 ) {
     compatibleWith(
