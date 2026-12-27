@@ -32,6 +32,11 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.SurfaceView;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.media.audiofx.LoudnessEnhancer;
+import android.view.KeyEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -241,7 +246,12 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
     private float gestureStartY = 0f;
     private float gestureStartBrightness = 0.5f;
-    private int gestureStartVolume = 0;
+    private float gestureStartVolume = 0f;
+    // Boost above 100%, kept only while this player is open
+    private float volumeBoost = 0f;      // 0..1  ->  +0..+10 dB
+    private float brightnessBoost = 0f;  // 0..0.5  ->  picture up to 150%
+    private LoudnessEnhancer loudness;
+    private TextureView boostSurface;    // used only while the picture is brightened
     private boolean gestureRightSide = false;
 
     private LinearLayout topBar;
@@ -868,8 +878,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 gestureRightSide = ev.getX() > (v.getWidth() / 2f);
                 gestureStartPos = player != null ? player.getCurrentPosition() : 0L;
                 float b = getWindow().getAttributes().screenBrightness;
-                gestureStartBrightness = b < 0f ? 0.5f : b;
-                gestureStartVolume = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+                gestureStartBrightness = brightnessBoost > 0f ? 1f + brightnessBoost : (b < 0f ? 0.5f : b);
+                gestureStartVolume = 0f;
+                if (audioManager != null) {
+                    int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                    int now = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    gestureStartVolume = now >= max ? 1f + volumeBoost : now / (float) max;
+                }
             } else if (action == MotionEvent.ACTION_MOVE && !speedBoost) {
                 float dx = ev.getX() - gestureStartX;
                 float dy = gestureStartY - ev.getY();
@@ -880,15 +895,19 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                     float delta = dy / (v.getHeight() * 0.7f);
                     if (gestureRightSide && audioManager != null) {
                         int maxVol = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-                        int target = Math.max(0, Math.min(maxVol, gestureStartVolume + Math.round(delta * maxVol)));
+                        float level = Math.max(0f, Math.min(2f, gestureStartVolume + delta));
+                        int target = Math.round(Math.min(1f, level) * maxVol);
                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
-                        showHud("Volume " + Math.round((target * 100f) / maxVol) + "%");
+                        setVolumeBoost(level - 1f);
+                        showHud("Volume " + Math.round(volumeBoost > 0f
+                            ? 100f + volumeBoost * 100f : (target * 100f) / maxVol) + "%");
                     } else {
-                        float nextB = Math.max(0.05f, Math.min(1.0f, gestureStartBrightness + delta));
+                        float level = Math.max(0.05f, Math.min(1.5f, gestureStartBrightness + delta));
                         WindowManager.LayoutParams lp = getWindow().getAttributes();
-                        lp.screenBrightness = nextB;
+                        lp.screenBrightness = Math.min(1f, level);
                         getWindow().setAttributes(lp);
-                        showHud("Brightness " + Math.round(nextB * 100f) + "%");
+                        setBrightnessBoost(level - 1f);
+                        showHud("Brightness " + Math.round(level * 100f) + "%");
                     }
                 } else if (dragMode == DRAG_SEEK && player != null && v.getWidth() > 0 && player.getDuration() > 0) {
                     // A full-width swipe moves two minutes
@@ -1547,6 +1566,62 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         }
     }
 
+    /** Past full system volume, Android's loudness effect adds gain to this player's audio only. */
+    private void setVolumeBoost(float boost) {
+        boost = Math.max(0f, Math.min(1f, boost));
+        if (boost == volumeBoost) return;
+        try {
+            if (loudness == null && player != null) loudness = new LoudnessEnhancer(player.getAudioSessionId());
+            if (loudness == null) return;
+            loudness.setTargetGain(Math.round(boost * 1000f));
+            loudness.setEnabled(boost > 0f);
+            volumeBoost = boost;
+        } catch (Throwable t) {
+            volumeBoost = 0f;
+            android.util.Log.w("TubeStream", "Volume boost unavailable", t);
+        }
+    }
+
+    /**
+     * A screen cannot exceed its own maximum, so the picture itself is brightened. That needs a
+     * TextureView; the lighter SurfaceView comes back as soon as the level is 100% or less.
+     */
+    private void setBrightnessBoost(float boost) {
+        boost = Math.max(0f, Math.min(0.5f, boost));
+        if (boost == brightnessBoost || player == null || videoStage == null) return;
+        brightnessBoost = boost;
+        if (boost > 0f) {
+            boolean attach = boostSurface == null;
+            if (attach) {
+                boostSurface = new TextureView(this);
+                videoStage.addView(boostSurface, new FrameLayout.LayoutParams(videoSurface.getLayoutParams()));
+            }
+            ColorMatrix gain = new ColorMatrix();
+            gain.setScale(1f + boost, 1f + boost, 1f + boost, 1f);
+            Paint paint = new Paint();
+            paint.setColorFilter(new ColorMatrixColorFilter(gain));
+            boostSurface.setLayerPaint(paint);
+            if (!attach) return;
+            updateSurfaceAspect();
+            player.setVideoTextureView(boostSurface);
+            videoSurface.setVisibility(View.GONE);
+        } else if (boostSurface != null) {
+            videoSurface.setVisibility(View.VISIBLE);
+            player.setVideoSurfaceView(videoSurface);
+            videoStage.removeView(boostSurface);
+            boostSurface = null;
+        }
+        // A paused video draws nothing on a new surface until it is asked for a frame again
+        if (!player.isPlaying()) player.seekTo(player.getCurrentPosition());
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Turning the volume down with the side keys also ends the boost
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) setVolumeBoost(0f);
+        return super.onKeyDown(keyCode, event);
+    }
+
     private void updateSurfaceAspect() {
         if (videoSurface == null || videoStage == null) return;
         int containerW = videoStage.getWidth();
@@ -1567,6 +1642,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             Math.max(1, targetW), Math.max(1, targetH), Gravity.CENTER
         );
         videoSurface.setLayoutParams(lp);
+        if (boostSurface != null) boostSurface.setLayoutParams(new FrameLayout.LayoutParams(lp));
     }
 
     private void setAspectMode(int mode) {
@@ -3139,6 +3215,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         main.removeCallbacks(skipTick);
         skipExecutor.shutdownNow();
         executor.shutdownNow();
+        if (loudness != null) { loudness.release(); loudness = null; }
         if (player != null) { player.release(); player = null; }
     }
 }
