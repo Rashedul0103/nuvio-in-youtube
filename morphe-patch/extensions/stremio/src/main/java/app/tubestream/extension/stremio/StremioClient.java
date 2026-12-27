@@ -243,6 +243,17 @@ public final class StremioClient {
         }
     }
 
+    /** A later page of a catalog, using the Stremio "skip" extra. */
+    public Result<JSONObject> fetchCatalogPage(String baseUrl, String type, String catalogId, int skip) {
+        try {
+            String path = String.format(java.util.Locale.US, "/catalog/%s/%s/skip=%d.json",
+                encodeSegment(type), encodeSegment(catalogId), skip);
+            return getJsonCached(buildResourceUrl(baseUrl, path), TTL_CATALOG_MS);
+        } catch (Throwable t) {
+            return Result.fail("Catalog request failed.");
+        }
+    }
+
     public Result<JSONObject> fetchMeta(String baseUrl, String type, String id) {
         try {
             String encodedType = encodeSegment(type);

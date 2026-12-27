@@ -150,6 +150,10 @@ public final class StremioActivity extends Activity {
     private int discoverCatalogIdx = 0;
     private String lastSearchQuery = "";
     private LibraryStore.AddonCollectionFolder activeAddonCollection = null;
+    private RowPage activeRowPage;
+    private LinearLayout rowPageGrid;
+    private TextView rowPageStatus;
+    private int rowPageShown;
     private DetailsPageState activeDetails = null;
     private int detailsGeneration = 0;
     private int instantPlayGeneration = 0;
@@ -289,6 +293,20 @@ public final class StremioActivity extends Activity {
     private static final String CONTINUE_ROW = "cw";
     // Home's Continue watching section, redrawn on its own after playback
     private LinearLayout continueSlot;
+
+    /** A row opened on its own page. Holds what has loaded so returning from details keeps it. */
+    private static final class RowPage {
+        final CatalogRef ref;
+        final List<JSONObject> items = new ArrayList<>();
+        final Set<String> seen = new HashSet<>();
+        int received;
+        boolean loading;
+        boolean done;
+
+        RowPage(CatalogRef ref) {
+            this.ref = ref;
+        }
+    }
 
     private static final class HomeRow {
         final String key;
@@ -437,6 +455,7 @@ public final class StremioActivity extends Activity {
             scroll.setOnScrollChangeListener((v, sx, sy, ox, oy) -> {
                 PosterLoader.scheduleVisibilityCheck();
                 maybeAppendMoreHomeCatalogs();
+                maybeLoadMoreRowPage();
                 updateHomeChrome();
             });
             scroll.setFillViewport(true);
@@ -580,6 +599,11 @@ public final class StremioActivity extends Activity {
         }
         if (activeAddonCollection != null) {
             activeAddonCollection = null;
+            renderActiveTab();
+            return;
+        }
+        if (activeRowPage != null) {
+            activeRowPage = null;
             renderActiveTab();
             return;
         }
@@ -817,7 +841,8 @@ public final class StremioActivity extends Activity {
         addons.addAll(current);
         refreshAddonCollectionsAsync(requestId);
         // A background update must not wipe what the user is doing on another tab or detail view
-        if (!redraw && (!"home".equals(activeTab) || activeDetails != null || activeAddonCollection != null)) return;
+        if (!redraw && (!"home".equals(activeTab) || activeDetails != null || activeAddonCollection != null
+            || activeRowPage != null)) return;
         searchGeneration++;
         discoverGeneration++;
         heroItems.clear();
@@ -839,6 +864,7 @@ public final class StremioActivity extends Activity {
         cancelActiveDetailsRequests();
         activeDetails = null;
         activeAddonCollection = null;
+        activeRowPage = null;
         settingsPage = null;
         if (!"library".equals(tab)) {
             main.removeCallbacks(downloadsPollRunnable);
@@ -928,7 +954,8 @@ public final class StremioActivity extends Activity {
 
             final String target = tab[0];
             wrapper.setOnClickListener(v -> {
-                if (target.equals(activeTab) && activeDetails == null && activeAddonCollection == null && settingsPage == null) {
+                if (target.equals(activeTab) && activeDetails == null && activeAddonCollection == null && activeRowPage == null
+                        && settingsPage == null) {
                     mainScroll.smoothScrollTo(0, 0);
                 } else {
                     switchTab(target);
@@ -939,7 +966,8 @@ public final class StremioActivity extends Activity {
     }
 
     private boolean isPullToRefreshEnabled() {
-        return activeDetails != null || (activeAddonCollection == null && "home".equals(activeTab) && !addons.isEmpty());
+        return activeDetails != null || (activeAddonCollection == null && activeRowPage == null
+            && "home".equals(activeTab) && !addons.isEmpty());
     }
 
     private void startPullToRefresh() {
@@ -1207,7 +1235,8 @@ public final class StremioActivity extends Activity {
             return "details|" + activeDetails.type + "|" + activeDetails.metaId;
         }
         String ac = activeAddonCollection != null ? activeAddonCollection.id : "";
-        return activeTab + "|" + settingsPage + "|" + ac;
+        String rp = activeRowPage != null ? activeRowPage.ref.addon.manifestUrl + activeRowPage.ref.type + activeRowPage.ref.id : "";
+        return activeTab + "|" + settingsPage + "|" + ac + "|" + rp;
     }
 
     /** Scrolls back once late-loading content is tall enough, unless the user takes over. */
@@ -1231,7 +1260,7 @@ public final class StremioActivity extends Activity {
 
         boolean isDetails = activeDetails != null;
         // Details and collection pages run edge to edge with their own back button
-        boolean immersive = isDetails || activeAddonCollection != null;
+        boolean immersive = isDetails || activeAddonCollection != null || activeRowPage != null;
         setHomeFullBleed(false);
         if (topBar != null) topBar.setVisibility(immersive ? View.GONE : View.VISIBLE);
         if (topDivider != null) topDivider.setVisibility(immersive ? View.GONE : View.VISIBLE);
@@ -1253,6 +1282,10 @@ public final class StremioActivity extends Activity {
         if (activeAddonCollection != null) {
             headerTitle.setText(activeAddonCollection.title);
             renderAddonCollectionView(activeAddonCollection);
+            return;
+        }
+        if (activeRowPage != null) {
+            renderRowPage(activeRowPage);
             return;
         }
         switch (activeTab) {
@@ -1513,7 +1546,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void maybeAppendMoreHomeCatalogs() {
-        if (homeAppendingBatch || !"home".equals(activeTab) || activeAddonCollection != null) return;
+        if (homeAppendingBatch || !"home".equals(activeTab) || activeAddonCollection != null || activeRowPage != null) return;
         if (homePendingRows.isEmpty() || mainScroll == null) return;
         View child = mainScroll.getChildAt(0);
         if (child == null) return;
@@ -1596,7 +1629,6 @@ public final class StremioActivity extends Activity {
             heroItems.addAll(items.subList(0, Math.min(items.size(), 5)));
             renderHeroCard();
         }
-        sectionSlot.addView(sectionHeader(ref.label));
         // Auto-promote catalogs whose returned metas are Nuvio/Xperience collection folders
         List<LibraryStore.AddonCollectionFolder> detectedFolders = new ArrayList<>();
         for (JSONObject item : items) {
@@ -1606,10 +1638,119 @@ public final class StremioActivity extends Activity {
             }
         }
         if (!detectedFolders.isEmpty() && detectedFolders.size() * 2 >= items.size()) {
+            sectionSlot.addView(sectionHeader(ref.label));
             renderAddonCollectionFolderRow(sectionSlot, detectedFolders);
         } else {
+            sectionSlot.addView(openableRowHeader(ref));
             renderShelfItems(sectionSlot, items, ref.type);
         }
+    }
+
+    private View openableRowHeader(CatalogRef ref) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, dp(10), 0, dp(5));
+        TextView title = sectionHeader(ref.label);
+        title.setPadding(dp(2), 0, dp(8), 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView arrow = label("\u203A", 20, false, textSecondary);
+        arrow.setGravity(Gravity.CENTER);
+        arrow.setIncludeFontPadding(false);
+        arrow.setPadding(dp(2), 0, 0, dp(3));
+        arrow.setBackground(roundedBg(surfaceColor, 16, 0, 0));
+        header.addView(arrow, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        header.setContentDescription("See all of " + ref.label);
+        header.setOnClickListener(v -> {
+            activeRowPage = new RowPage(ref);
+            scrollMemory.remove("home|" + settingsPage + "||" + ref.addon.manifestUrl + ref.type + ref.id);
+            renderActiveTab();
+        });
+        return header;
+    }
+
+    private void renderRowPage(RowPage page) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(14), dp(12), dp(14), 0);
+
+        View back = HostUiBridge.createOverlayButton(
+            this, HostUiBridge.ICON_BACK, "\u2190", "Back", false, textPrimary, v -> onBackPressed()
+        );
+        back.setBackground(roundedBg(surfaceColor, 20, 0, 0));
+        content.addView(back, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView title = label(page.ref.label, 26, true, textPrimary);
+        title.setPadding(0, dp(14), 0, dp(2));
+        content.addView(title);
+        TextView from = label(page.ref.addon.name, 12, false, textSecondary);
+        from.setPadding(0, 0, 0, dp(16));
+        content.addView(from);
+
+        rowPageGrid = new LinearLayout(this);
+        rowPageGrid.setOrientation(LinearLayout.VERTICAL);
+        content.addView(rowPageGrid);
+        rowPageStatus = label("Loading...", 12, false, textSecondary);
+        rowPageStatus.setGravity(Gravity.CENTER);
+        rowPageStatus.setPadding(0, dp(10), 0, dp(10));
+        content.addView(rowPageStatus);
+        bodyContainer.addView(content);
+
+        rowPageShown = 0;
+        appendRowPageCards(page);
+        if (page.items.isEmpty() && !page.done) loadRowPage(page);
+    }
+
+    /** Adds only full rows of three until the catalog ends, so later pages line up. */
+    private void appendRowPageCards(RowPage page) {
+        int end = page.done ? page.items.size() : page.items.size() - page.items.size() % 3;
+        if (end > rowPageShown) {
+            renderPosterGrid(rowPageGrid, page.items.subList(rowPageShown, end), page.ref.type, null);
+            rowPageShown = end;
+            PosterLoader.scheduleVisibilityCheck();
+        }
+        if (page.done) {
+            rowPageStatus.setText("Nothing to show.");
+            rowPageStatus.setVisibility(page.items.isEmpty() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void maybeLoadMoreRowPage() {
+        RowPage page = activeRowPage;
+        if (page == null || activeDetails != null || page.loading || page.done || mainScroll == null) return;
+        View child = mainScroll.getChildAt(0);
+        if (child == null) return;
+        if (child.getHeight() - (mainScroll.getScrollY() + mainScroll.getHeight()) < dp(600)) loadRowPage(page);
+    }
+
+    private void loadRowPage(RowPage page) {
+        if (page.loading || page.done) return;
+        page.loading = true;
+        final int skip = page.received;
+        safeCatalogExec(() -> {
+            StremioClient.Result<JSONObject> res = skip == 0
+                ? client.fetchCatalog(page.ref.addon.manifestUrl, page.ref.type, page.ref.id, null, null)
+                : client.fetchCatalogPage(page.ref.addon.manifestUrl, page.ref.type, page.ref.id, skip);
+            JSONArray metas = res.data != null ? res.data.optJSONArray("metas") : null;
+            main.post(() -> {
+                page.loading = false;
+                if (isFinishing() || isDestroyed()) return;
+                int added = 0;
+                if (metas != null) {
+                    page.received += metas.length();
+                    for (JSONObject m : visibleMetas(metas)) {
+                        String id = m.optString("id", "");
+                        if (!id.isEmpty() && !page.seen.add(id)) continue;
+                        page.items.add(m);
+                        added++;
+                    }
+                }
+                // Addons without paging repeat themselves or fail here, which ends the list
+                page.done = added == 0 || page.items.size() >= 600;
+                if (activeRowPage != page || activeDetails != null || !rowPageGrid.isAttachedToWindow()) return;
+                appendRowPageCards(page);
+                if (!page.done) rowPageGrid.post(this::maybeLoadMoreRowPage);
+            });
+        });
     }
 
     private void showShelfError(LinearLayout sectionSlot, CatalogRef ref, boolean seedHero, String errMsg) {
@@ -4211,7 +4352,8 @@ public final class StremioActivity extends Activity {
                 addonCollectionGroups.addAll(found);
                 boolean rowsOnScreen = "home".equals(activeTab)
                     || ("settings".equals(activeTab) && "home".equals(settingsPage) && !draggingRow);
-                if (changed && rowsOnScreen && activeAddonCollection == null && activeDetails == null) {
+                if (changed && rowsOnScreen && activeAddonCollection == null && activeRowPage == null
+                        && activeDetails == null) {
                     renderActiveTab();
                 }
             });
