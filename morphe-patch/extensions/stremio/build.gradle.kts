@@ -17,6 +17,7 @@ dependencies {
     // Built-in Android org.json used (0 KB JSON dependency!)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.datasource)
     implementation(libs.media3.common)
 }

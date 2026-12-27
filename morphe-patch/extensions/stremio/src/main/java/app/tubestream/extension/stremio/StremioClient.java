@@ -31,7 +31,7 @@ public final class StremioClient {
     private static final int CONNECT_TIMEOUT_MS = 3500;
     private static final int READ_TIMEOUT_MS = 6000;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 5000;
-    private static final int STREAM_READ_TIMEOUT_MS = 30000;
+    private static final int STREAM_READ_TIMEOUT_MS = 45000; // scrapers are slow on a cold episode
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
@@ -264,7 +264,9 @@ public final class StremioClient {
         try {
             String encodedType = encodeSegment(type);
             String encodedId = encodeSegment(id);
-            return getJsonCached(buildResourceUrl(baseUrl, String.format("/meta/%s/%s.json", encodedType, encodedId)), TTL_META_MS);
+            // Long series have large episode lists, so allow more time than for catalogs
+            return getJsonCached(buildResourceUrl(baseUrl, String.format("/meta/%s/%s.json", encodedType, encodedId)),
+                TTL_META_MS, STREAM_CONNECT_TIMEOUT_MS, 15000);
         } catch (Throwable t) {
             return Result.fail("Details request failed.");
         }
@@ -541,6 +543,10 @@ public final class StremioClient {
     }
 
     private Result<JSONObject> getJsonCached(String url, long ttlMs) {
+        return getJsonCached(url, ttlMs, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private Result<JSONObject> getJsonCached(String url, long ttlMs, int connectTimeoutMs, int readTimeoutMs) {
         long now = System.currentTimeMillis();
         MemEntry mem = MEM_CACHE.get(url);
         if (mem != null && mem.storedAtMs >= expireBeforeMs && (now - mem.storedAtMs) < ttlMs) {
@@ -557,7 +563,7 @@ public final class StremioClient {
                 }
             }
         }
-        Result<JSONObject> fresh = getJson(url);
+        Result<JSONObject> fresh = getJson(url, connectTimeoutMs, readTimeoutMs);
         if (fresh.data != null) {
             MEM_CACHE.put(url, new MemEntry(fresh.data, System.currentTimeMillis()));
             if (f != null) writeCacheFile(f, fresh.data.toString());

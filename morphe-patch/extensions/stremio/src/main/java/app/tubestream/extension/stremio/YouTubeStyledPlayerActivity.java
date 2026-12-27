@@ -127,6 +127,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private TextView subtitleText;
     private AudioManager audioManager;
     private DefaultHttpDataSource.Factory httpFactory;
+    // Set when a link's address doesn't reveal that it is an HLS or DASH playlist
+    private String forcedMime;
+    private String forcedMimeUrl;
+    private static final String BROWSER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) "
+        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
     private LibraryStore libraryStore;
     private AddonStore addonStore;
 
@@ -569,7 +574,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         registerPipButton();
 
         httpFactory = new DefaultHttpDataSource.Factory()
-            .setUserAgent("TubeStream-Player/1.0")
+            .setUserAgent(BROWSER_AGENT)
             .setAllowCrossProtocolRedirects(true);
         applyProxyHeaders(proxyHeadersJson);
 
@@ -716,6 +721,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             public void onPlayerError(PlaybackException error) {
                 if (isFinishing() || isDestroyed()) return;
                 hideBuffering();
+                if (retryAsPlaylist(error)) return;
                 if (libraryStore.getAutoExternalOnError()) {
                     Toast.makeText(YouTubeStyledPlayerActivity.this, "Playback failed — opening in external player...", Toast.LENGTH_SHORT).show();
                     if (openInExternalPlayer()) return;
@@ -1722,7 +1728,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             } catch (Throwable ignored) {}
         }
         // A User-Agent set on the factory would override one sent as a plain header
-        String userAgent = "TubeStream-Player/1.0";
+        String userAgent = BROWSER_AGENT;
         for (Iterator<Map.Entry<String, String>> it = headers.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, String> header = it.next();
             if ("user-agent".equalsIgnoreCase(header.getKey())) {
@@ -1998,6 +2004,24 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         };
     }
 
+    /** An unreadable file is often a playlist behind a plain-looking link: try HLS, then DASH. */
+    private boolean retryAsPlaylist(PlaybackException error) {
+        if (player == null || streamUrl == null) return false;
+        int code = error.errorCode;
+        if (code != PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                && code != PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                && code != PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED) return false;
+        boolean sameLink = streamUrl.equals(forcedMimeUrl);
+        String next = !sameLink || forcedMime == null ? MimeTypes.APPLICATION_M3U8
+            : MimeTypes.APPLICATION_M3U8.equals(forcedMime) ? MimeTypes.APPLICATION_MPD : null;
+        if (next == null) return false;
+        forcedMime = next;
+        forcedMimeUrl = streamUrl;
+        long at = Math.max(Math.max(0L, player.getCurrentPosition()), savedPositionMs());
+        loadMediaItem(streamUrl, currentSubUrl, at);
+        return true;
+    }
+
     private void loadMediaItem(String url, String subUrl, long startMs) {
         loadMediaItemInternal(url, subUrl, null, startMs);
     }
@@ -2007,6 +2031,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         hideErrorOverlay();
         clearPendingCues();
         MediaItem.Builder builder = new MediaItem.Builder().setUri(Uri.parse(url));
+        if (forcedMime != null && url.equals(forcedMimeUrl)) builder.setMimeType(forcedMime);
         pendingAddonSub = false;
         currentSubUrl = null;
         currentSubUsesShiftedFile = false;

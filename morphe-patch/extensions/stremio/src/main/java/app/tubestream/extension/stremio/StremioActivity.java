@@ -6429,11 +6429,42 @@ public final class StremioActivity extends Activity {
         }
     }
 
+    private static final String OFFLINE_ADDON_NAME = "Offline / unreachable addon";
+
+    /**
+     * Addons that were unreachable at startup have no resources listed, so they would never be
+     * asked for sources. Fetch their manifests again. Call from a background thread.
+     */
+    private List<LoadedAddon> addonsForLookup() {
+        List<LoadedAddon> out = new ArrayList<>(addons);
+        for (int i = 0; i < out.size(); i++) {
+            LoadedAddon old = out.get(i);
+            if (!OFFLINE_ADDON_NAME.equals(old.name) || !addonStore.isEnabled(old.manifestUrl)) continue;
+            JSONObject manifest = client.fetchManifest(old.manifestUrl).data;
+            if (manifest == null) continue;
+            LoadedAddon fresh = new LoadedAddon(old.manifestUrl, manifest);
+            out.set(i, fresh);
+            main.post(() -> {
+                int at = addons.indexOf(old);
+                if (at >= 0) addons.set(at, fresh);
+            });
+        }
+        return out;
+    }
+
+    /** The same title or episode under its IMDb id, for addons that don't accept the catalog's id. */
+    private static String imdbVideoId(String imdbId, String type, String videoId) {
+        if (imdbId == null || !imdbId.startsWith("tt") || videoId.startsWith("tt")) return null;
+        if (!"series".equals(type)) return imdbId;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(":(\\d+):(\\d+)$").matcher(videoId);
+        return m.find() ? imdbId + ":" + m.group(1) + ":" + m.group(2) : null;
+    }
+
     private void startDetailsMetaLoad(DetailsPageState st, int gen) {
         st.metaLoading = true;
         safeTapExec(() -> {
             List<LoadedAddon> metaAddons = new ArrayList<>();
-            for (LoadedAddon addon : addons) {
+            for (LoadedAddon addon : addonsForLookup()) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
                 if (!StremioClient.supportsResource(addon.manifest, "meta", st.type, st.metaId)) continue;
                 metaAddons.add(addon);
@@ -6473,7 +6504,7 @@ public final class StremioActivity extends Activity {
 
             // Episode ids differ between addons, so prefer the first addon in the user's order
             long soft = System.currentTimeMillis() + 4500L;
-            long hard = System.currentTimeMillis() + 15000L;
+            long hard = System.currentTimeMillis() + 22000L;
             boolean wantVideos = "series".equals(st.type);
             JSONObject[] answers = new JSONObject[futures.size()];
             boolean[] finished = new boolean[futures.size()];
@@ -6577,7 +6608,7 @@ public final class StremioActivity extends Activity {
                 }
 
                 if ("series".equals(st.type)) {
-                    if (st.selectedVideoId == null && finalMeta == null && st.metaId.startsWith("tt")) {
+                    if (st.selectedVideoId == null && finalMeta == null) {
                         st.streamErrors.clear();
                         st.streamErrors.add("Couldn't load the episode list. Tap Retry sources.");
                         renderDetailsSources(st);
@@ -6691,9 +6722,12 @@ public final class StremioActivity extends Activity {
 
         safeStreamExec(() -> {
             List<LoadedAddon> streamAddons = new ArrayList<>();
-            for (LoadedAddon addon : addons) {
+            final String imdbVideo = imdbVideoId(st.imdbId, st.type, videoId);
+            for (LoadedAddon addon : addonsForLookup()) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
-                if (!StremioClient.supportsResource(addon.manifest, "stream", st.type, videoId)) continue;
+                if (!StremioClient.supportsResource(addon.manifest, "stream", st.type, videoId)
+                        && (imdbVideo == null
+                        || !StremioClient.supportsResource(addon.manifest, "stream", st.type, imdbVideo))) continue;
                 streamAddons.add(addon);
             }
             if (streamAddons.isEmpty()) {
@@ -6718,9 +6752,13 @@ public final class StremioActivity extends Activity {
                 for (LoadedAddon addon : streamAddons) {
                     final String aName = addon.name;
                     final String aUrl = addon.manifestUrl;
+                    final boolean takesImdb = imdbVideo != null
+                        && StremioClient.supportsResource(addon.manifest, "stream", st.type, imdbVideo);
+                    final String askId = StremioClient.supportsResource(addon.manifest, "stream", st.type, videoId)
+                        ? videoId : imdbVideo;
                     Future<AddonStreamResult> f = ecs.submit(() -> {
                         StremioClient.Result<StremioClient.StreamBatch> res =
-                            client.fetchHttpStreams(aUrl, aName, st.type, videoId);
+                            client.fetchHttpStreams(aUrl, aName, st.type, askId);
                         // One automatic quick retry on cold timeout / unreachable socket error
                         if (res != null && res.error != null && !Thread.currentThread().isInterrupted()
                             && gen == detailsGeneration && streamGen == st.streamRequestGen
@@ -6730,8 +6768,14 @@ public final class StremioActivity extends Activity {
                                 return new AddonStreamResult(aName, res);
                             }
                             if (gen == detailsGeneration && streamGen == st.streamRequestGen) {
-                                res = client.fetchHttpStreams(aUrl, aName, st.type, videoId);
+                                res = client.fetchHttpStreams(aUrl, aName, st.type, askId);
                             }
+                        }
+                        if (takesImdb && !imdbVideo.equals(askId) && res != null && res.data != null
+                                && res.data.httpStreams.isEmpty() && streamGen == st.streamRequestGen) {
+                            StremioClient.Result<StremioClient.StreamBatch> again =
+                                client.fetchHttpStreams(aUrl, aName, st.type, imdbVideo);
+                            if (again.data != null && !again.data.httpStreams.isEmpty()) res = again;
                         }
                         return new AddonStreamResult(aName, res);
                     });
@@ -6757,7 +6801,7 @@ public final class StremioActivity extends Activity {
             int skippedExternalTotal = 0;
             int doneCount = 0;
             boolean hitDeadline = false;
-            long deadline = System.currentTimeMillis() + 40000L;
+            long deadline = System.currentTimeMillis() + 60000L;
 
             for (int i = 0; i < futures.size(); i++) {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen) break;
@@ -6840,7 +6884,7 @@ public final class StremioActivity extends Activity {
     private boolean isTransientStreamError(String err) {
         if (err == null) return false;
         String lower = err.toLowerCase(java.util.Locale.US);
-        return lower.contains("unreachable") || lower.contains("http 5"); // a timeout already waited 30 s
+        return lower.contains("unreachable") || lower.contains("http 5"); // a timeout has already waited long enough
     }
 
     private void sortStreamCandidates(List<StremioClient.StreamCandidate> list) {
