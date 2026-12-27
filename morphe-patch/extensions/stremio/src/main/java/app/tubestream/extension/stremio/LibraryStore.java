@@ -696,6 +696,20 @@ public final class LibraryStore {
     }
 
     /** When true and preferred languages are set, skip streams that don't match any preferred language. */
+    // Seconds Instant Play searches before giving up, and waits for the preferred addon
+    public synchronized int getInstantPlayTimeoutSec() {
+        return Math.max(10, Math.min(90, prefs.getInt("pref_instant_play_timeout_s", 50)));
+    }
+    public synchronized void setInstantPlayTimeoutSec(int seconds) {
+        prefs.edit().putInt("pref_instant_play_timeout_s", seconds).apply();
+    }
+    public synchronized int getInstantPlayPreferredWaitSec() {
+        return Math.max(2, Math.min(30, prefs.getInt("pref_instant_play_preferred_wait_s", 12)));
+    }
+    public synchronized void setInstantPlayPreferredWaitSec(int seconds) {
+        prefs.edit().putInt("pref_instant_play_preferred_wait_s", seconds).apply();
+    }
+
     public synchronized boolean getInstantPlayRequireLang() {
         return prefs.getBoolean("pref_instant_play_require_lang", false);
     }
@@ -868,6 +882,8 @@ public final class LibraryStore {
             settings.put("instantPlayWifiOnly", getInstantPlayWifiOnly());
             settings.put("instantPlayLanguages", new JSONArray(getInstantPlayLanguages()));
             settings.put("instantPlayRequireLang", getInstantPlayRequireLang());
+            settings.put("instantPlayTimeoutSec", getInstantPlayTimeoutSec());
+            settings.put("instantPlayPreferredWaitSec", getInstantPlayPreferredWaitSec());
             settings.put("hiddenCatalogs",
                 new JSONArray(getHiddenCatalogsInternal()));
             settings.put("skipIntro", getSkipIntro());
@@ -1036,6 +1052,8 @@ public final class LibraryStore {
                     prefs.edit().remove("pref_instant_play_languages").apply();
                 }
                 setInstantPlayRequireLang(settings.optBoolean("instantPlayRequireLang", false));
+                setInstantPlayTimeoutSec(settings.optInt("instantPlayTimeoutSec", 50));
+                setInstantPlayPreferredWaitSec(settings.optInt("instantPlayPreferredWaitSec", 12));
                 setSkipIntro(settings.optBoolean("skipIntro", true));
                 JSONArray order = settings.optJSONArray("homeOrder");
                 if (order != null) prefs.edit().putString("pref_home_order", order.toString()).apply();

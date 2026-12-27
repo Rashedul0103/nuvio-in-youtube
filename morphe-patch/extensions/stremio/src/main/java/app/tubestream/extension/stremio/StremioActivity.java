@@ -4060,6 +4060,26 @@ public final class StremioActivity extends Activity {
         renderPriorityList[0].run();
         addAddonBtn.setOnClickListener(v -> showInstantPlayAddonPicker(renderPriorityList[0]));
 
+        instantCard.addView(spacer(8));
+        instantCard.addView(label("Stop searching after", 13, true, textPrimary));
+        instantCard.addView(label("Longer gives slow addons more time. You can still cancel.", 11, false, textSecondary));
+        instantCard.addView(spacer(6));
+        instantCard.addView(segmentedRow(
+            new String[][]{{"20", "20 s"}, {"35", "35 s"}, {"50", "50 s"}, {"75", "75 s"}},
+            String.valueOf(libraryStore.getInstantPlayTimeoutSec()),
+            val -> libraryStore.setInstantPlayTimeoutSec(Integer.parseInt(val))
+        ));
+        instantCard.addView(spacer(10));
+        instantCard.addView(label("Wait for preferred addon", 13, true, textPrimary));
+        instantCard.addView(label("After another addon already has a match.", 11, false, textSecondary));
+        instantCard.addView(spacer(6));
+        instantCard.addView(segmentedRow(
+            new String[][]{{"3", "3 s"}, {"6", "6 s"}, {"12", "12 s"}, {"20", "20 s"}},
+            String.valueOf(libraryStore.getInstantPlayPreferredWaitSec()),
+            val -> libraryStore.setInstantPlayPreferredWaitSec(Integer.parseInt(val))
+        ));
+        instantCard.addView(spacer(8));
+
         instantCard.addView(spacer(2));
         instantCard.addView(divider());
         instantCard.addView(toggleRow(
@@ -5800,6 +5820,8 @@ public final class StremioActivity extends Activity {
         String poster = preview != null ? preview.optString("poster", fallbackPoster) : fallbackPoster;
         final List<String> allowedQuals = libraryStore.getInstantPlayQualities();
         final InstantPlayRules rules = new InstantPlayRules(libraryStore);
+        final long searchLimitMs = libraryStore.getInstantPlayTimeoutSec() * 1000L;
+        final long preferredWaitMs = libraryStore.getInstantPlayPreferredWaitSec() * 1000L;
         final List<String> prefAddons = libraryStore.getInstantPlayAddons();
         final List<String> prefLangs = libraryStore.getInstantPlayLanguages();
 
@@ -6011,7 +6033,7 @@ public final class StremioActivity extends Activity {
             int totalFound = 0;
             int addonErrorCount = 0;
             // Slow scrapers need as long here as on the details page
-            long hardDeadline = System.currentTimeMillis() + 50_000L;
+            long hardDeadline = System.currentTimeMillis() + searchLimitMs;
             long firstMatchAt = 0L;
 
             for (int i = 0; i < futures.size(); i++) {
@@ -6019,7 +6041,7 @@ public final class StremioActivity extends Activity {
                 long waitUntil = hardDeadline;
                 if (firstMatchAt > 0L) {
                     // Give the preferred addon a fair chance before settling for another one
-                    long grace = remainingTopAddons > 0 ? 12_000L
+                    long grace = remainingTopAddons > 0 ? preferredWaitMs
                         : (prefAddons.isEmpty() && prefLangs.isEmpty() ? 1200L : 2500L);
                     waitUntil = Math.min(hardDeadline, firstMatchAt + grace);
                 }
