@@ -61,6 +61,7 @@ import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
@@ -130,6 +131,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     // Set when a link's address doesn't reveal that it is an HLS or DASH playlist
     private String forcedMime;
     private String forcedMimeUrl;
+    private String cappedUrl;
     private static final String BROWSER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) "
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
     private LibraryStore libraryStore;
@@ -613,7 +615,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
-            ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this)
+            // Fall back to another decoder when the device's first choice can't handle the video
+            ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(this,
+                    new DefaultRenderersFactory(this).setEnableDecoderFallback(true))
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(new ResolvingDataSource.Factory(httpFactory,
                     // The stream's private headers must not reach the subtitle host
@@ -721,7 +725,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             public void onPlayerError(PlaybackException error) {
                 if (isFinishing() || isDestroyed()) return;
                 hideBuffering();
-                if (retryAsPlaylist(error)) return;
+                if (retryAsPlaylist(error) || retryAtLowerResolution(error)) return;
                 if (libraryStore.getAutoExternalOnError()) {
                     Toast.makeText(YouTubeStyledPlayerActivity.this, "Playback failed — opening in external player...", Toast.LENGTH_SHORT).show();
                     if (openInExternalPlayer()) return;
@@ -2002,6 +2006,21 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             @Override public void setColorFilter(ColorFilter cf) { paint.setColorFilter(cf); }
             @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         };
+    }
+
+    /** A decoder that gives up on a large picture often copes with 720p, if the stream has it. */
+    private boolean retryAtLowerResolution(PlaybackException error) {
+        if (player == null || streamUrl == null || streamUrl.equals(cappedUrl)) return false;
+        int code = error.errorCode;
+        if (code != PlaybackException.ERROR_CODE_DECODING_FAILED
+                && code != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                && code != PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES) return false;
+        cappedUrl = streamUrl;
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters()
+            .buildUpon().setMaxVideoSize(1280, 720).build());
+        long at = Math.max(Math.max(0L, player.getCurrentPosition()), savedPositionMs());
+        loadMediaItem(streamUrl, currentSubUrl, at);
+        return true;
     }
 
     /** An unreadable file is often a playlist behind a plain-looking link: try HLS, then DASH. */
