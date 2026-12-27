@@ -120,6 +120,7 @@ export interface ResolvedHttpStream {
   sourceLabel: string;
   filename?: string;
   notWebReady?: boolean;
+  languages?: string[];
   raw: StremioStreamItem;
 }
 
@@ -212,6 +213,8 @@ export interface NuvioLayoutPrefs {
   instantPlayMaxSizeGb?: InstantPlayMaxSizeGb;
   instantPlayAddon?: string;
   instantPlayAddons?: string[];
+  instantPlayLanguages?: string[];
+  instantPlayRequireLang?: boolean;
   instantPlayWifiOnly?: boolean;
 }
 

@@ -51,6 +51,8 @@ export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   instantPlayMaxSizeGb: 0,
   instantPlayAddon: '',
   instantPlayAddons: [],
+  instantPlayLanguages: [],
+  instantPlayRequireLang: false,
   instantPlayWifiOnly: false,
 };
 
@@ -221,15 +223,16 @@ export function loadNuvioLayout(): NuvioLayoutPrefs {
         ? saved.instantPlayMinQuality
         : 'any',
     instantPlayQualities: (() => {
-      const valid = new Set(['4k', '1080p', '720p', '480p', 'unknown']);
+      const valid = new Set<string>(['4k', '1080p', '720p', '480p', 'unknown']);
       if (Array.isArray(saved.instantPlayQualities)) {
-        const order = ['4k', '1080p', '720p', '480p', 'unknown'] as const;
-        const set = new Set(
-          saved.instantPlayQualities
-            .map((q) => String(q).trim().toLowerCase())
-            .filter((q) => valid.has(q))
-        );
-        return order.filter((q) => set.has(q));
+        const out: Array<'4k' | '1080p' | '720p' | '480p' | 'unknown'> = [];
+        for (const item of saved.instantPlayQualities) {
+          const q = String(item ?? '').trim().toLowerCase();
+          if (valid.has(q) && !out.includes(q as '4k' | '1080p' | '720p' | '480p' | 'unknown')) {
+            out.push(q as '4k' | '1080p' | '720p' | '480p' | 'unknown');
+          }
+        }
+        return out;
       }
       if (saved.instantPlayMinQuality === '4k') return ['4k'];
       if (saved.instantPlayMinQuality === '1080p') return ['4k', '1080p'];
@@ -265,6 +268,24 @@ export function loadNuvioLayout(): NuvioLayoutPrefs {
       }
       return out;
     })(),
+    instantPlayLanguages: (() => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      if (Array.isArray(saved.instantPlayLanguages)) {
+        for (const item of saved.instantPlayLanguages) {
+          const code = String(item ?? '').trim().toLowerCase();
+          if (code && !seen.has(code)) {
+            seen.add(code);
+            out.push(code);
+          }
+        }
+      }
+      return out;
+    })(),
+    instantPlayRequireLang:
+      typeof saved.instantPlayRequireLang === 'boolean'
+        ? saved.instantPlayRequireLang
+        : DEFAULT_NUVIO_LAYOUT.instantPlayRequireLang,
     instantPlayWifiOnly:
       typeof saved.instantPlayWifiOnly === 'boolean'
         ? saved.instantPlayWifiOnly

@@ -299,6 +299,70 @@ export function parseMediaTags(text: string): string[] {
   return tags.slice(0, 4);
 }
 
+const STREAM_LANG_RULES: ReadonlyArray<[string, RegExp]> = [
+  ['en', /(?<![a-z])(?:english|eng)(?![a-z])|[\[\(\{\|\/]\s*en\s*[\]\)\}\|\/]/i],
+  ['bn', /(?<![a-z])(?:bengali|bangla|ben|ban)(?![a-z])|[\[\(\{\|\/]\s*bn\s*[\]\)\}\|\/]/i],
+  ['hi', /(?<![a-z])(?:hindi|hin)(?![a-z])|[\[\(\{\|\/]\s*hi\s*[\]\)\}\|\/]/i],
+  ['ta', /(?<![a-z])(?:tamil|tam)(?![a-z])|[\[\(\{\|\/]\s*ta\s*[\]\)\}\|\/]/i],
+  ['te', /(?<![a-z])(?:telugu|tel)(?![a-z])|[\[\(\{\|\/]\s*te\s*[\]\)\}\|\/]/i],
+  ['ml', /(?<![a-z])(?:malayalam|mal)(?![a-z])|[\[\(\{\|\/]\s*ml\s*[\]\)\}\|\/]/i],
+  ['kn', /(?<![a-z])(?:kannada|kan)(?![a-z])|[\[\(\{\|\/]\s*kn\s*[\]\)\}\|\/]/i],
+  ['pa', /(?<![a-z])(?:punjabi|pun)(?![a-z])|[\[\(\{\|\/]\s*pa\s*[\]\)\}\|\/]/i],
+  ['ur', /(?<![a-z])(?:urdu|urd)(?![a-z])|[\[\(\{\|\/]\s*ur\s*[\]\)\}\|\/]/i],
+  ['ar', /(?<![a-z])(?:arabic|ara)(?![a-z])|[\[\(\{\|\/]\s*ar\s*[\]\)\}\|\/]/i],
+  ['tr', /(?<![a-z])(?:turkish|tur)(?![a-z])|[\[\(\{\|\/]\s*tr\s*[\]\)\}\|\/]/i],
+  ['ja', /(?<![a-z])(?:japanese|jpn|jap)(?![a-z])|[\[\(\{\|\/]\s*ja\s*[\]\)\}\|\/]/i],
+  ['ko', /(?<![a-z])(?:korean|kor)(?![a-z])|[\[\(\{\|\/]\s*ko\s*[\]\)\}\|\/]/i],
+  ['es', /(?<![a-z])(?:spanish|espanol|español|latino|spa|esp)(?![a-z])|[\[\(\{\|\/]\s*es\s*[\]\)\}\|\/]/i],
+  ['fr', /(?<![a-z])(?:french|francais|français|fre|fra)(?![a-z])|[\[\(\{\|\/]\s*fr\s*[\]\)\}\|\/]/i],
+  ['de', /(?<![a-z])(?:german|deutsch|ger|deu)(?![a-z])|[\[\(\{\|\/]\s*de\s*[\]\)\}\|\/]/i],
+  ['it', /(?<![a-z])(?:italian|italiano|ita)(?![a-z])|[\[\(\{\|\/]\s*it\s*[\]\)\}\|\/]/i],
+  ['pt', /(?<![a-z])(?:portuguese|portugues|português|brazilian|pt[\s._-]?br|por)(?![a-z])|[\[\(\{\|\/]\s*pt\s*[\]\)\}\|\/]/i],
+  ['ru', /(?<![a-z])(?:russian|rus)(?![a-z])|[\[\(\{\|\/]\s*ru\s*[\]\)\}\|\/]/i],
+  ['zh', /(?<![a-z])(?:chinese|mandarin|cantonese|chi|zho|cmn)(?![a-z])|[\[\(\{\|\/]\s*zh\s*[\]\)\}\|\/]/i],
+  ['id', /(?<![a-z])(?:indonesian|bahasa\s+indonesia|indo)(?![a-z])|[\[\(\{\|\/]\s*id\s*[\]\)\}\|\/]/i],
+  ['th', /(?<![a-z])(?:thai|tha)(?![a-z])|[\[\(\{\|\/]\s*th\s*[\]\)\}\|\/]/i],
+  ['vi', /(?<![a-z])(?:vietnamese|vie)(?![a-z])|[\[\(\{\|\/]\s*vi\s*[\]\)\}\|\/]/i],
+  ['fa', /(?<![a-z])(?:persian|farsi|fas)(?![a-z])|[\[\(\{\|\/]\s*fa\s*[\]\)\}\|\/]/i],
+  ['multi', /(?<![a-z])(?:dual[\s._-]*audio|multi[\s._-]*audio|multi[\s._-]*lang|multi(?![\s._-]*sub))(?![a-z])/i],
+];
+
+export function detectStreamLanguages(text: string): string[] {
+  if (!text) return [];
+  const found: string[] = [];
+  const add = (code: string) => {
+    if (!found.includes(code)) found.push(code);
+  };
+  for (const [code, regex] of STREAM_LANG_RULES) {
+    if (regex.test(text)) add(code);
+  }
+  if (text.includes('🇺🇸') || text.includes('🇬🇧')) add('en');
+  if (text.includes('🇧🇩')) add('bn');
+  if (text.includes('🇵🇰')) add('ur');
+  if (text.includes('🇸🇦')) add('ar');
+  if (text.includes('🇹🇷')) add('tr');
+  if (text.includes('🇯🇵')) add('ja');
+  if (text.includes('🇰🇷')) add('ko');
+  if (text.includes('🇪🇸') || text.includes('🇲🇽')) add('es');
+  if (text.includes('🇫🇷')) add('fr');
+  if (text.includes('🇩🇪')) add('de');
+  if (text.includes('🇮🇹')) add('it');
+  if (text.includes('🇵🇹') || text.includes('🇧🇷')) add('pt');
+  if (text.includes('🇷🇺')) add('ru');
+  if (text.includes('🇨🇳') || text.includes('🇹🇼') || text.includes('🇭🇰')) add('zh');
+  if (text.includes('🇮🇩')) add('id');
+  if (text.includes('🇹🇭')) add('th');
+  if (text.includes('🇻🇳')) add('vi');
+  if (text.includes('🇮🇷')) add('fa');
+  if (
+    text.includes('🇮🇳') &&
+    !['hi', 'bn', 'ta', 'te', 'ml', 'kn', 'pa', 'ur'].some((c) => found.includes(c))
+  ) {
+    add('hi');
+  }
+  return found;
+}
+
 function formatBytes(bytes?: number): string {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
   const gb = bytes / (1024 ** 3);
@@ -386,6 +450,7 @@ export async function fetchStreamsFromAddons(
             sourceLabel: (item.name || addon.manifest.name).replace(/\n+/g, ' ').trim(),
             filename: item.behaviorHints?.filename,
             notWebReady: item.behaviorHints?.notWebReady,
+            languages: detectStreamLanguages(combinedText),
             raw: item,
           });
         }

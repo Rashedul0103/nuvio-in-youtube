@@ -245,6 +245,46 @@ function getLanguageLabel(code?: string): string {
   return SETTINGS_LANG_LABELS[normalized] ?? normalized;
 }
 
+const INSTANT_PLAY_LANG_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'en', label: 'English' },
+  { code: 'bn', label: 'Bengali' },
+  { code: 'hi', label: 'Hindi' },
+  { code: 'multi', label: 'Multi / Dual Audio' },
+  { code: 'ta', label: 'Tamil' },
+  { code: 'te', label: 'Telugu' },
+  { code: 'ml', label: 'Malayalam' },
+  { code: 'kn', label: 'Kannada' },
+  { code: 'pa', label: 'Punjabi' },
+  { code: 'ur', label: 'Urdu' },
+  { code: 'ar', label: 'Arabic' },
+  { code: 'tr', label: 'Turkish' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'it', label: 'Italian' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'ru', label: 'Russian' },
+  { code: 'zh', label: 'Chinese' },
+  { code: 'id', label: 'Indonesian' },
+  { code: 'th', label: 'Thai' },
+  { code: 'vi', label: 'Vietnamese' },
+  { code: 'fa', label: 'Persian' },
+];
+
+function getInstantPlayLangLabel(code: string): string {
+  const lower = code.trim().toLowerCase();
+  return INSTANT_PLAY_LANG_OPTIONS.find((o) => o.code === lower)?.label ?? lower.toUpperCase();
+}
+
+function getInstantPlayQualityLabel(q: InstantPlayQualityKey): string {
+  if (q === '4k') return '4K';
+  if (q === '480p') return '480p/SD';
+  if (q === 'unknown') return 'Unknown';
+  return q;
+}
+
 function getThemeDisplayName(mode?: NuvioLayoutPrefs['themeMode']): string {
   if (mode === 'dark') return 'Dark';
   if (mode === 'amoled') return 'AMOLED';
@@ -544,6 +584,7 @@ export function MobilePreview({
   const [customMaxSizeDraft, setCustomMaxSizeDraft] = useState('');
   const [customMaxSizeError, setCustomMaxSizeError] = useState<string | null>(null);
   const [addingInstantPlayAddon, setAddingInstantPlayAddon] = useState(false);
+  const [addingInstantPlayLang, setAddingInstantPlayLang] = useState(false);
   const importBackupInputRef = useRef<HTMLInputElement | null>(null);
   const importCollectionsInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1073,11 +1114,33 @@ export function MobilePreview({
     return [];
   };
 
+  const getPreferredLanguagesList = (): string[] => {
+    return Array.isArray(layoutPrefs.instantPlayLanguages) ? layoutPrefs.instantPlayLanguages : [];
+  };
+
   const instantPlayAddonPriority = (addonName: string, prefList: string[]) => {
     if (prefList.length === 0) return 0;
     const target = addonName.trim().toLowerCase();
     const idx = prefList.findIndex((p) => p.trim().toLowerCase() === target);
     return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
+  };
+
+  const instantPlayQualityPriority = (quality: string | undefined, allowedQuals: InstantPlayQualityKey[]) => {
+    if (allowedQuals.length === 0) return 0;
+    const bucket = instantPlayQualityBucket(quality);
+    const idx = allowedQuals.indexOf(bucket);
+    return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
+  };
+
+  const instantPlayLanguagePriority = (streamLangs: string[] | undefined, prefLangs: string[]) => {
+    if (prefLangs.length === 0) return 0;
+    if (!streamLangs || streamLangs.length === 0) return Number.MAX_SAFE_INTEGER;
+    let best = Number.MAX_SAFE_INTEGER;
+    for (const code of streamLangs) {
+      const idx = prefLangs.indexOf(code.trim().toLowerCase());
+      if (idx >= 0 && idx < best) best = idx;
+    }
+    return best;
   };
 
   const shouldInstantPlay = (type: string, fromContinueWatching: boolean) => {
@@ -1098,6 +1161,12 @@ export function MobilePreview({
     if (maxGb > 0 && sizeBytes > 0 && sizeBytes > maxGb * 1024 * 1024 * 1024) {
       return false;
     }
+    const prefLangs = getPreferredLanguagesList();
+    if (layoutPrefs.instantPlayRequireLang && prefLangs.length > 0) {
+      if (instantPlayLanguagePriority(stream.languages, prefLangs) === Number.MAX_SAFE_INTEGER) {
+        return false;
+      }
+    }
     return true;
   };
 
@@ -1105,10 +1174,13 @@ export function MobilePreview({
     const parts: string[] = [];
     const allowedQuals = getApplicableQualitiesList();
     if (allowedQuals.length > 0) {
+      parts.push(allowedQuals.map((q) => getInstantPlayQualityLabel(q)).join(' → '));
+    }
+    const prefLangs = getPreferredLanguagesList();
+    if (prefLangs.length > 0) {
       parts.push(
-        allowedQuals
-          .map((q) => (q === '4k' ? '4K' : q === '480p' ? '480p/SD' : q === 'unknown' ? 'Unknown' : q))
-          .join(', ')
+        prefLangs.map((l) => l.toUpperCase()).join(' → ') +
+          (layoutPrefs.instantPlayRequireLang ? ' (req)' : '')
       );
     }
     const maxGb = layoutPrefs.instantPlayMaxSizeGb ?? 0;
@@ -1134,11 +1206,19 @@ export function MobilePreview({
 
   const sortInstantPlayStreams = (list: ResolvedHttpStream[]) => {
     const prefAddons = getPreferredAddonsList();
+    const prefLangs = getPreferredLanguagesList();
+    const allowedQuals = getApplicableQualitiesList();
     const copy = [...list];
     copy.sort((a, b) => {
       const pa = instantPlayAddonPriority(a.addonName, prefAddons);
       const pb = instantPlayAddonPriority(b.addonName, prefAddons);
       if (pa !== pb) return pa - pb;
+      const la = instantPlayLanguagePriority(a.languages, prefLangs);
+      const lb = instantPlayLanguagePriority(b.languages, prefLangs);
+      if (la !== lb) return la - lb;
+      const qa = instantPlayQualityPriority(a.quality, allowedQuals);
+      const qb = instantPlayQualityPriority(b.quality, allowedQuals);
+      if (qa !== qb) return qa - qb;
       if (layoutPrefs.streamSort === 'size') {
         return (
           (a.sizeBytes ?? a.raw.behaviorHints?.videoSize ?? Number.MAX_SAFE_INTEGER) -
@@ -1177,83 +1257,108 @@ export function MobilePreview({
     const reqId = ++instantPlayReqRef.current;
     setInstantPlayState({ item, status: `Finding stream · ${describeInstantPlayRules()}` });
 
-    let videoId = resumeVideoId || '';
-    let subtitleLabel = resumeLabel;
-    let season: number | undefined;
-    let episode: number | undefined;
-    let loadedMeta: StremioMetaDetail | null = null;
+    try {
+      let videoId = resumeVideoId || '';
+      let subtitleLabel = resumeLabel;
+      let season: number | undefined;
+      let episode: number | undefined;
+      let loadedMeta: StremioMetaDetail | null = null;
 
-    if (item.type === 'series' && !videoId) {
-      setInstantPlayState({ item, status: 'Picking next episode…' });
-      const { meta } = await fetchMetaFromAddons(addons, item.type, item.id);
-      if (reqId !== instantPlayReqRef.current) return;
-      loadedMeta = meta;
-      const eps = [...(meta?.videos ?? [])].sort((a, b) => {
-        const sa = a.season ?? 1;
-        const sb = b.season ?? 1;
-        if (sa !== sb) return sa - sb;
-        return (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0);
+      if (item.type === 'series' && !videoId) {
+        setInstantPlayState({ item, status: 'Picking next episode…' });
+        const { meta } = await fetchMetaFromAddons(addons, item.type, item.id);
+        if (reqId !== instantPlayReqRef.current) return;
+        loadedMeta = meta;
+        const eps = [...(meta?.videos ?? [])]
+          .filter((v) => Boolean(v.id))
+          .sort((a, b) => {
+            const sa = a.season ?? 1;
+            const sb = b.season ?? 1;
+            if (sa !== sb) return sa - sb;
+            return (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0);
+          });
+        if (eps.length === 0) {
+          setInstantPlayState(null);
+          showNotice('No episodes found — opening Details');
+          openDetails(item, false, { skipInstantPlay: true });
+          return;
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const isAired = (e: (typeof eps)[number]) =>
+          !(typeof e.released === 'string' && e.released.length >= 10 && e.released.slice(0, 10) > today);
+        const nextEp =
+          eps.find((e) => (e.season ?? 1) > 0 && isAired(e) && !watchedIds[e.id]) ??
+          eps.find((e) => (e.season ?? 1) > 0 && isAired(e)) ??
+          eps.find((e) => isAired(e) && !watchedIds[e.id]) ??
+          eps.find((e) => (e.season ?? 1) > 0 && !watchedIds[e.id]) ??
+          eps.find((e) => !watchedIds[e.id]) ??
+          eps[0];
+        videoId = nextEp.id;
+        season = nextEp.season ?? 1;
+        episode = nextEp.episode ?? nextEp.number ?? 1;
+        subtitleLabel = `S${season}E${episode} · ${nextEp.title || nextEp.name || `Episode ${episode}`}`;
+      } else if (item.type === 'series' && videoId) {
+        const parts = videoId.split(':');
+        if (parts.length >= 3) {
+          const parsedS = Number(parts[parts.length - 2]);
+          const parsedE = Number(parts[parts.length - 1]);
+          if (Number.isFinite(parsedS)) season = parsedS;
+          if (Number.isFinite(parsedE)) episode = parsedE;
+        }
+      } else if (!videoId) {
+        videoId = item.id;
+      }
+
+      setInstantPlayState({
+        item,
+        status: `${subtitleLabel ? `${subtitleLabel} · ` : ''}Searching addons…`,
       });
-      if (eps.length === 0) {
+
+      const result = await fetchStreamsFromAddons(addons, item.type, videoId);
+      if (reqId !== instantPlayReqRef.current) return;
+
+      const matching = sortInstantPlayStreams(result.streams.filter(matchesInstantPlay));
+      if (matching.length === 0) {
         setInstantPlayState(null);
-        showNotice('No episodes found — opening Details');
-        openDetails(item, false, { skipInstantPlay: true });
+        showNotice(
+          result.streams.length > 0
+            ? 'No stream matched your Instant Play rules — opening Details'
+            : result.addonErrors.length > 0
+            ? 'Stream lookup failed — opening Details'
+            : 'No direct streams found — opening Details'
+        );
+        openDetails(item, true, { skipInstantPlay: true });
         return;
       }
-      const nextEp =
-        eps.find((e) => (e.season ?? 1) > 0 && !watchedIds[e.id]) ??
-        eps.find((e) => !watchedIds[e.id]) ??
-        eps[0];
-      videoId = nextEp.id;
-      season = nextEp.season ?? 1;
-      episode = nextEp.episode ?? nextEp.number ?? 1;
-      subtitleLabel = `S${season}E${episode} · ${nextEp.title || nextEp.name || `Episode ${episode}`}`;
-    } else if (!videoId) {
-      videoId = item.id;
-    }
 
-    setInstantPlayState({
-      item,
-      status: `${subtitleLabel ? `${subtitleLabel} · ` : ''}Searching addons…`,
-    });
-
-    const result = await fetchStreamsFromAddons(addons, item.type, videoId);
-    if (reqId !== instantPlayReqRef.current) return;
-
-    const matching = sortInstantPlayStreams(result.streams.filter(matchesInstantPlay));
-    if (matching.length === 0) {
+      const winner = matching[0];
       setInstantPlayState(null);
-      showNotice(
-        result.streams.length > 0
-          ? 'No stream matched your Instant Play rules — opening Details'
-          : 'No direct streams found — opening Details'
-      );
-      openDetails(item, true, { skipInstantPlay: true });
-      return;
+      setSelectedPreview(item);
+      if (loadedMeta) setMetaDetail(loadedMeta);
+      setStreams(result.streams);
+      const saved = progressList.find((p) => p.videoId === videoId);
+      setActivePlayback({
+        stream: winner,
+        videoId,
+        title: item.name,
+        subtitleLabel: subtitleLabel && subtitleLabel !== item.name ? subtitleLabel : undefined,
+        season,
+        episode,
+        initialPos: saved?.positionSec ?? 0,
+      });
+      const subReqId = ++subtitlesRequestIdRef.current;
+      setSubtitlesLoading(true);
+      setAddonSubtitles([]);
+      const subs = await fetchSubtitlesFromAddons(addons, item.type, videoId);
+      if (subReqId !== subtitlesRequestIdRef.current) return;
+      setAddonSubtitles(subs.tracks);
+      setSubtitlesLoading(false);
+    } catch {
+      if (reqId !== instantPlayReqRef.current) return;
+      setInstantPlayState(null);
+      showNotice('Instant Play couldn’t start — opening Details');
+      openDetails(item, false, { skipInstantPlay: true });
     }
-
-    const winner = matching[0];
-    setInstantPlayState(null);
-    setSelectedPreview(item);
-    if (loadedMeta) setMetaDetail(loadedMeta);
-    setStreams(result.streams);
-    const saved = progressList.find((p) => p.videoId === videoId);
-    setActivePlayback({
-      stream: winner,
-      videoId,
-      title: item.name,
-      subtitleLabel: subtitleLabel && subtitleLabel !== item.name ? subtitleLabel : undefined,
-      season,
-      episode,
-      initialPos: saved?.positionSec ?? 0,
-    });
-    const subReqId = ++subtitlesRequestIdRef.current;
-    setSubtitlesLoading(true);
-    setAddonSubtitles([]);
-    const subs = await fetchSubtitlesFromAddons(addons, item.type, videoId);
-    if (subReqId !== subtitlesRequestIdRef.current) return;
-    setAddonSubtitles(subs.tracks);
-    setSubtitlesLoading(false);
   };
 
   const openDetails = async (
@@ -1437,11 +1542,19 @@ export function MobilePreview({
               : typeof incoming.instantPlayAddon === 'string' && incoming.instantPlayAddon.trim()
               ? [incoming.instantPlayAddon.trim()]
               : prev.instantPlayAddons ?? [];
+            const nextLangs = Array.isArray(incoming.instantPlayLanguages)
+              ? incoming.instantPlayLanguages
+              : prev.instantPlayLanguages ?? [];
             return {
               ...prev,
               ...incoming,
               instantPlayQualities: nextQuals,
               instantPlayAddons: nextAddons,
+              instantPlayLanguages: nextLangs,
+              instantPlayRequireLang:
+                typeof incoming.instantPlayRequireLang === 'boolean'
+                  ? incoming.instantPlayRequireLang
+                  : prev.instantPlayRequireLang ?? false,
             };
           });
         }
@@ -4013,13 +4126,10 @@ export function MobilePreview({
                                         type="button"
                                         aria-pressed={active}
                                         onClick={() => {
-                                          const nextSet = new Set<InstantPlayQualityKey>(selectedQuals);
-                                          if (nextSet.has(opt.id)) nextSet.delete(opt.id);
-                                          else nextSet.add(opt.id);
-                                          const ordered = INSTANT_PLAY_QUALITY_OPTIONS.map((o) => o.id).filter((k) =>
-                                            nextSet.has(k)
-                                          );
-                                          setLayoutPrefs((p) => ({ ...p, instantPlayQualities: ordered }));
+                                          const next = active
+                                            ? selectedQuals.filter((k) => k !== opt.id)
+                                            : [...selectedQuals, opt.id];
+                                          setLayoutPrefs((p) => ({ ...p, instantPlayQualities: next }));
                                         }}
                                         className={`flex-1 h-8 rounded-[8px] text-[10px] font-semibold transition-colors px-0.5 whitespace-nowrap ${
                                           active
@@ -4033,8 +4143,68 @@ export function MobilePreview({
                                   })}
                                 </div>
                                 <p className="text-[10.5px] text-[var(--yt-muted)]">
-                                  Tap one or more qualities. All off = any quality.
+                                  {selectedQuals.length === 0
+                                    ? 'Tap one or more qualities. All off = any quality.'
+                                    : selectedQuals.length === 1
+                                    ? 'Tap 2+ qualities to prioritize order (1st wins).'
+                                    : 'Quality priority (1st wins):'}
                                 </p>
+                                {selectedQuals.length >= 2 && (
+                                  <div className="space-y-1">
+                                    {selectedQuals.map((qKey, idx) => (
+                                      <div
+                                        key={`${qKey}:${idx}`}
+                                        className="flex items-center gap-2 rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] px-2 py-1.5"
+                                      >
+                                        <span className="h-5 w-5 rounded-[6px] bg-[var(--yt-accent)] text-white text-[10.5px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                                          {idx + 1}
+                                        </span>
+                                        <span className="flex-1 min-w-0 truncate text-[11.5px] font-semibold">
+                                          {getInstantPlayQualityLabel(qKey)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={idx === 0}
+                                          aria-label={`Move ${qKey} up`}
+                                          onClick={() => {
+                                            if (idx === 0) return;
+                                            const next = [...selectedQuals];
+                                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                            setLayoutPrefs((p) => ({ ...p, instantPlayQualities: next }));
+                                          }}
+                                          className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
+                                        >
+                                          <ChevronUp className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={idx === selectedQuals.length - 1}
+                                          aria-label={`Move ${qKey} down`}
+                                          onClick={() => {
+                                            if (idx === selectedQuals.length - 1) return;
+                                            const next = [...selectedQuals];
+                                            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                            setLayoutPrefs((p) => ({ ...p, instantPlayQualities: next }));
+                                          }}
+                                          className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
+                                        >
+                                          <ChevronDown className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={`Remove ${qKey}`}
+                                          onClick={() => {
+                                            const next = selectedQuals.filter((_, i) => i !== idx);
+                                            setLayoutPrefs((p) => ({ ...p, instantPlayQualities: next }));
+                                          }}
+                                          className="h-6 w-6 rounded flex items-center justify-center text-[#FF4E45] hover:bg-[#FF4E45]/10"
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
 
                               <div className="space-y-1.5">
@@ -4130,6 +4300,131 @@ export function MobilePreview({
                                   </div>
                                 )}
                               </div>
+
+                              <div className="h-px bg-[var(--yt-border)]" />
+
+                              {(() => {
+                                const prefLangs = getPreferredLanguagesList();
+                                const availableLangs = INSTANT_PLAY_LANG_OPTIONS.filter(
+                                  (opt) => !prefLangs.includes(opt.code)
+                                );
+                                return (
+                                  <div className="space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p className="text-[13px] font-bold leading-tight">Preferred languages</p>
+                                        <p className="text-[10.5px] text-[var(--yt-muted)] leading-snug mt-0.5">
+                                          Prioritized in order; falls back to others
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={availableLangs.length === 0}
+                                        onClick={() => setAddingInstantPlayLang((v) => !v)}
+                                        className="h-7.5 px-2.5 rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] hover:bg-[var(--yt-surface-2)] text-[10.5px] font-semibold whitespace-nowrap disabled:opacity-40"
+                                      >
+                                        {addingInstantPlayLang ? 'Close' : '+ Add lang'}
+                                      </button>
+                                    </div>
+
+                                    {addingInstantPlayLang && availableLangs.length > 0 && (
+                                      <div className="max-h-44 overflow-y-auto rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] divide-y divide-[var(--yt-border)]">
+                                        {availableLangs.map((opt) => (
+                                          <button
+                                            key={opt.code}
+                                            type="button"
+                                            onClick={() => {
+                                              const next = [...prefLangs, opt.code];
+                                              setLayoutPrefs((p) => ({
+                                                ...p,
+                                                instantPlayLanguages: next,
+                                              }));
+                                              if (availableLangs.length === 1) {
+                                                setAddingInstantPlayLang(false);
+                                              }
+                                            }}
+                                            className="w-full px-2.5 py-2 text-left text-[11.5px] font-medium hover:bg-[var(--yt-surface-2)] flex items-center justify-between"
+                                          >
+                                            <span className="truncate">{opt.label}</span>
+                                            <span className="text-[var(--yt-accent)] text-[12px] font-bold">+</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {prefLangs.length === 0 ? (
+                                      <p className="text-[10.5px] text-[var(--yt-muted)]">
+                                        Any language (no language priority).
+                                      </p>
+                                    ) : (
+                                      <>
+                                        <div className="space-y-1.5">
+                                          {prefLangs.map((code, idx) => (
+                                            <div
+                                              key={`${code}:${idx}`}
+                                              className="flex items-center gap-2 rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] px-2 py-1.5"
+                                            >
+                                              <span className="h-5 w-5 rounded-[6px] bg-[var(--yt-accent)] text-white text-[10.5px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                                                {idx + 1}
+                                              </span>
+                                              <span className="flex-1 min-w-0 truncate text-[11.5px] font-semibold">
+                                                {getInstantPlayLangLabel(code)}
+                                              </span>
+                                              <button
+                                                type="button"
+                                                disabled={idx === 0}
+                                                aria-label={`Move ${code} up`}
+                                                onClick={() => {
+                                                  if (idx === 0) return;
+                                                  const next = [...prefLangs];
+                                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                                }}
+                                                className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
+                                              >
+                                                <ChevronUp className="h-3.5 w-3.5" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={idx === prefLangs.length - 1}
+                                                aria-label={`Move ${code} down`}
+                                                onClick={() => {
+                                                  if (idx === prefLangs.length - 1) return;
+                                                  const next = [...prefLangs];
+                                                  [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                                }}
+                                                className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
+                                              >
+                                                <ChevronDown className="h-3.5 w-3.5" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                aria-label={`Remove ${code}`}
+                                                onClick={() => {
+                                                  const next = prefLangs.filter((_, i) => i !== idx);
+                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                                }}
+                                                className="h-6 w-6 rounded flex items-center justify-center text-[#FF4E45] hover:bg-[#FF4E45]/10"
+                                              >
+                                                <X className="h-3.5 w-3.5" />
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                        <SettingsToggleRow
+                                          title="Require preferred language"
+                                          subtitle="Open Details if no stream matches a listed language"
+                                          checked={Boolean(layoutPrefs.instantPlayRequireLang)}
+                                          onChange={(v) =>
+                                            setLayoutPrefs((p) => ({ ...p, instantPlayRequireLang: v }))
+                                          }
+                                        />
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               <div className="h-px bg-[var(--yt-border)]" />
 
@@ -4263,7 +4558,7 @@ export function MobilePreview({
                               />
 
                               <p className="text-[10.5px] text-[var(--yt-muted)] leading-snug">
-                                If no stream meets your quality and size rules, or if Wi-Fi only blocks it, the details page opens automatically. Listed addons run strictly in priority order before falling back to others; ties use your Stream sorting preference.
+                                Priority order: Preferred addons → Preferred languages → Quality priority → Stream sorting. If no stream meets your rules, or if Wi-Fi only blocks it, the details page opens automatically.
                               </p>
                             </>
                           );

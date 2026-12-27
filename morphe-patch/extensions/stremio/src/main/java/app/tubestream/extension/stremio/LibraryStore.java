@@ -573,12 +573,10 @@ public final class LibraryStore {
     public synchronized void setInstantPlayQualities(List<String> qualities) {
         List<String> cleaned = new ArrayList<>();
         if (qualities != null) {
-            for (String key : VALID_QUALITY_KEYS) {
-                for (String raw : qualities) {
-                    if (key.equals(normalizeQualityKey(raw)) && !cleaned.contains(key)) {
-                        cleaned.add(key);
-                        break;
-                    }
+            for (String raw : qualities) {
+                String norm = normalizeQualityKey(raw);
+                if (!norm.isEmpty() && !cleaned.contains(norm)) {
+                    cleaned.add(norm);
                 }
             }
         }
@@ -670,6 +668,39 @@ public final class LibraryStore {
     }
     public synchronized boolean getInstantPlayWifiOnly() { return prefs.getBoolean("pref_instant_play_wifi_only", false); }
     public synchronized void setInstantPlayWifiOnly(boolean v) { prefs.edit().putBoolean("pref_instant_play_wifi_only", v).apply(); }
+
+    /** Ordered list of preferred stream language codes (e.g. "en", "hi", "bn", "multi"). Empty = any language. */
+    public synchronized List<String> getInstantPlayLanguages() {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("pref_instant_play_languages", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String code = arr.optString(i, "").trim().toLowerCase(java.util.Locale.US);
+                if (!code.isEmpty() && !out.contains(code)) out.add(code);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public synchronized void setInstantPlayLanguages(List<String> languages) {
+        List<String> cleaned = new ArrayList<>();
+        if (languages != null) {
+            for (String raw : languages) {
+                if (raw == null) continue;
+                String code = raw.trim().toLowerCase(java.util.Locale.US);
+                if (!code.isEmpty() && !cleaned.contains(code)) cleaned.add(code);
+            }
+        }
+        prefs.edit().putString("pref_instant_play_languages", new JSONArray(cleaned).toString()).apply();
+    }
+
+    /** When true and preferred languages are set, skip streams that don't match any preferred language. */
+    public synchronized boolean getInstantPlayRequireLang() {
+        return prefs.getBoolean("pref_instant_play_require_lang", false);
+    }
+    public synchronized void setInstantPlayRequireLang(boolean v) {
+        prefs.edit().putBoolean("pref_instant_play_require_lang", v).apply();
+    }
     private Set<String> getHiddenCatalogsInternal() {
         if (cachedHiddenCatalogs == null) {
             cachedHiddenCatalogs = new HashSet<>(prefs.getStringSet("pref_hidden_catalogs", new HashSet<>()));
@@ -758,6 +789,7 @@ public final class LibraryStore {
             .remove("pref_instant_play_max_size_gb").remove("pref_instant_play_max_size_gb_d")
             .remove("pref_instant_play_addon").remove("pref_instant_play_addons")
             .remove("pref_instant_play_wifi_only")
+            .remove("pref_instant_play_languages").remove("pref_instant_play_require_lang")
             .remove("pref_hidden_catalogs").remove("pref_home_order").remove("pref_skip_intro")
             .apply();
     }
@@ -812,6 +844,8 @@ public final class LibraryStore {
             settings.put("instantPlayAddon", getInstantPlayAddon());
             settings.put("instantPlayAddons", new JSONArray(getInstantPlayAddons()));
             settings.put("instantPlayWifiOnly", getInstantPlayWifiOnly());
+            settings.put("instantPlayLanguages", new JSONArray(getInstantPlayLanguages()));
+            settings.put("instantPlayRequireLang", getInstantPlayRequireLang());
             settings.put("hiddenCatalogs",
                 new JSONArray(getHiddenCatalogsInternal()));
             settings.put("skipIntro", getSkipIntro());
@@ -898,6 +932,18 @@ public final class LibraryStore {
                     setInstantPlayAddon(settings.optString("instantPlayAddon", ""));
                 }
                 setInstantPlayWifiOnly(settings.optBoolean("instantPlayWifiOnly", false));
+                JSONArray ipLangs = settings.optJSONArray("instantPlayLanguages");
+                if (ipLangs != null) {
+                    List<String> lList = new ArrayList<>();
+                    for (int i = 0; i < ipLangs.length(); i++) {
+                        String lItem = ipLangs.optString(i, "");
+                        if (!lItem.isEmpty()) lList.add(lItem);
+                    }
+                    setInstantPlayLanguages(lList);
+                } else {
+                    prefs.edit().remove("pref_instant_play_languages").apply();
+                }
+                setInstantPlayRequireLang(settings.optBoolean("instantPlayRequireLang", false));
                 setSkipIntro(settings.optBoolean("skipIntro", true));
                 JSONArray order = settings.optJSONArray("homeOrder");
                 if (order != null) prefs.edit().putString("pref_home_order", order.toString()).apply();

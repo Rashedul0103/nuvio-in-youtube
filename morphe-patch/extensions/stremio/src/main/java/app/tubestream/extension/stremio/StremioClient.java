@@ -130,8 +130,13 @@ public final class StremioClient {
         public final String tags;
         public final long sizeBytes;
         public final String proxyHeadersJson;
+        public final String languages;
 
         public StreamCandidate(String addonName, String title, String url, String quality, String tags, long sizeBytes, String proxyHeadersJson) {
+            this(addonName, title, url, quality, tags, sizeBytes, proxyHeadersJson, "");
+        }
+
+        public StreamCandidate(String addonName, String title, String url, String quality, String tags, long sizeBytes, String proxyHeadersJson, String languages) {
             this.addonName = addonName;
             this.title = title;
             this.url = url;
@@ -139,6 +144,7 @@ public final class StremioClient {
             this.tags = tags != null ? tags : "";
             this.sizeBytes = sizeBytes;
             this.proxyHeadersJson = proxyHeadersJson != null ? proxyHeadersJson : "";
+            this.languages = languages != null ? languages : "";
         }
 
         public String formattedSize() {
@@ -452,7 +458,8 @@ public final class StremioClient {
                     detectQuality(combinedMeta),
                     detectMediaTags(combinedMeta),
                     size,
-                    headersJson
+                    headersJson,
+                    detectLanguages(combinedMeta)
                 ));
             }
             return Result.ok(batch);
@@ -770,6 +777,85 @@ public final class StremioClient {
         for (int i = 0; i < tags.size(); i++) {
             if (i > 0) sb.append(" · ");
             sb.append(tags.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static final String[][] STREAM_LANG_PATTERNS = {
+        {"en", "(?<![a-z])(?:english|eng)(?![a-z])|[\\[\\(\\{\\|/]\\s*en\\s*[\\]\\)\\}\\|/]"},
+        {"bn", "(?<![a-z])(?:bengali|bangla|ben|ban)(?![a-z])|[\\[\\(\\{\\|/]\\s*bn\\s*[\\]\\)\\}\\|/]"},
+        {"hi", "(?<![a-z])(?:hindi|hin)(?![a-z])|[\\[\\(\\{\\|/]\\s*hi\\s*[\\]\\)\\}\\|/]"},
+        {"ta", "(?<![a-z])(?:tamil|tam)(?![a-z])|[\\[\\(\\{\\|/]\\s*ta\\s*[\\]\\)\\}\\|/]"},
+        {"te", "(?<![a-z])(?:telugu|tel)(?![a-z])|[\\[\\(\\{\\|/]\\s*te\\s*[\\]\\)\\}\\|/]"},
+        {"ml", "(?<![a-z])(?:malayalam|mal)(?![a-z])|[\\[\\(\\{\\|/]\\s*ml\\s*[\\]\\)\\}\\|/]"},
+        {"kn", "(?<![a-z])(?:kannada|kan)(?![a-z])|[\\[\\(\\{\\|/]\\s*kn\\s*[\\]\\)\\}\\|/]"},
+        {"pa", "(?<![a-z])(?:punjabi|pun)(?![a-z])|[\\[\\(\\{\\|/]\\s*pa\\s*[\\]\\)\\}\\|/]"},
+        {"ur", "(?<![a-z])(?:urdu|urd)(?![a-z])|[\\[\\(\\{\\|/]\\s*ur\\s*[\\]\\)\\}\\|/]"},
+        {"ar", "(?<![a-z])(?:arabic|ara)(?![a-z])|[\\[\\(\\{\\|/]\\s*ar\\s*[\\]\\)\\}\\|/]"},
+        {"tr", "(?<![a-z])(?:turkish|tur)(?![a-z])|[\\[\\(\\{\\|/]\\s*tr\\s*[\\]\\)\\}\\|/]"},
+        {"ja", "(?<![a-z])(?:japanese|jpn|jap)(?![a-z])|[\\[\\(\\{\\|/]\\s*ja\\s*[\\]\\)\\}\\|/]"},
+        {"ko", "(?<![a-z])(?:korean|kor)(?![a-z])|[\\[\\(\\{\\|/]\\s*ko\\s*[\\]\\)\\}\\|/]"},
+        {"es", "(?<![a-z])(?:spanish|espanol|español|latino|spa|esp)(?![a-z])|[\\[\\(\\{\\|/]\\s*es\\s*[\\]\\)\\}\\|/]"},
+        {"fr", "(?<![a-z])(?:french|francais|français|fre|fra)(?![a-z])|[\\[\\(\\{\\|/]\\s*fr\\s*[\\]\\)\\}\\|/]"},
+        {"de", "(?<![a-z])(?:german|deutsch|ger|deu)(?![a-z])|[\\[\\(\\{\\|/]\\s*de\\s*[\\]\\)\\}\\|/]"},
+        {"it", "(?<![a-z])(?:italian|italiano|ita)(?![a-z])|[\\[\\(\\{\\|/]\\s*it\\s*[\\]\\)\\}\\|/]"},
+        {"pt", "(?<![a-z])(?:portuguese|portugues|português|brazilian|pt[\\s._-]?br|por)(?![a-z])|[\\[\\(\\{\\|/]\\s*pt\\s*[\\]\\)\\}\\|/]"},
+        {"ru", "(?<![a-z])(?:russian|rus)(?![a-z])|[\\[\\(\\{\\|/]\\s*ru\\s*[\\]\\)\\}\\|/]"},
+        {"zh", "(?<![a-z])(?:chinese|mandarin|cantonese|chi|zho|cmn)(?![a-z])|[\\[\\(\\{\\|/]\\s*zh\\s*[\\]\\)\\}\\|/]"},
+        {"id", "(?<![a-z])(?:indonesian|bahasa\\s+indonesia|indo)(?![a-z])|[\\[\\(\\{\\|/]\\s*id\\s*[\\]\\)\\}\\|/]"},
+        {"th", "(?<![a-z])(?:thai|tha)(?![a-z])|[\\[\\(\\{\\|/]\\s*th\\s*[\\]\\)\\}\\|/]"},
+        {"vi", "(?<![a-z])(?:vietnamese|vie)(?![a-z])|[\\[\\(\\{\\|/]\\s*vi\\s*[\\]\\)\\}\\|/]"},
+        {"fa", "(?<![a-z])(?:persian|farsi|fas)(?![a-z])|[\\[\\(\\{\\|/]\\s*fa\\s*[\\]\\)\\}\\|/]"},
+        {"multi", "(?<![a-z])(?:dual[\\s._-]*audio|multi[\\s._-]*audio|multi[\\s._-]*lang|multi(?![\\s._-]*sub))(?![a-z])"},
+    };
+    private static final java.util.regex.Pattern[] COMPILED_LANG_PATTERNS;
+    static {
+        COMPILED_LANG_PATTERNS = new java.util.regex.Pattern[STREAM_LANG_PATTERNS.length];
+        for (int i = 0; i < STREAM_LANG_PATTERNS.length; i++) {
+            COMPILED_LANG_PATTERNS[i] = java.util.regex.Pattern.compile(STREAM_LANG_PATTERNS[i][1]);
+        }
+    }
+
+    public static String detectLanguages(String label) {
+        if (label == null || label.isEmpty()) return "";
+        String lower = label.toLowerCase(java.util.Locale.US);
+        List<String> found = new ArrayList<>();
+        for (int i = 0; i < STREAM_LANG_PATTERNS.length; i++) {
+            if (COMPILED_LANG_PATTERNS[i].matcher(lower).find()) {
+                String code = STREAM_LANG_PATTERNS[i][0];
+                if (!found.contains(code)) found.add(code);
+            }
+        }
+        // Emoji flags commonly attached by stream addons
+        if ((label.contains("\uD83C\uDDFA\uD83C\uDDF8") || label.contains("\uD83C\uDDEC\uD83C\uDDE7")) && !found.contains("en")) found.add("en");
+        if (label.contains("\uD83C\uDDE7\uD83C\uDDE9") && !found.contains("bn")) found.add("bn");
+        if (label.contains("\uD83C\uDDF5\uD83C\uDDF0") && !found.contains("ur")) found.add("ur");
+        if (label.contains("\uD83C\uDDF8\uD83C\uDDE6") && !found.contains("ar")) found.add("ar");
+        if (label.contains("\uD83C\uDDF9\uD83C\uDDF7") && !found.contains("tr")) found.add("tr");
+        if (label.contains("\uD83C\uDDEF\uD83C\uDDF5") && !found.contains("ja")) found.add("ja");
+        if (label.contains("\uD83C\uDDF0\uD83C\uDDF7") && !found.contains("ko")) found.add("ko");
+        if ((label.contains("\uD83C\uDDEA\uD83C\uDDF8") || label.contains("\uD83C\uDDF2\uD83C\uDDFD")) && !found.contains("es")) found.add("es");
+        if (label.contains("\uD83C\uDDEB\uD83C\uDDF7") && !found.contains("fr")) found.add("fr");
+        if (label.contains("\uD83C\uDDE9\uD83C\uDDEA") && !found.contains("de")) found.add("de");
+        if (label.contains("\uD83C\uDDEE\uD83C\uDDF9") && !found.contains("it")) found.add("it");
+        if ((label.contains("\uD83C\uDDF5\uD83C\uDDF9") || label.contains("\uD83C\uDDE7\uD83C\uDDF7")) && !found.contains("pt")) found.add("pt");
+        if (label.contains("\uD83C\uDDF7\uD83C\uDDFA") && !found.contains("ru")) found.add("ru");
+        if ((label.contains("\uD83C\uDDE8\uD83C\uDDF3") || label.contains("\uD83C\uDDF9\uD83C\uDDFC") || label.contains("\uD83C\uDDED\uD83C\uDDF0")) && !found.contains("zh")) found.add("zh");
+        if (label.contains("\uD83C\uDDEE\uD83C\uDDE9") && !found.contains("id")) found.add("id");
+        if (label.contains("\uD83C\uDDF9\uD83C\uDDED") && !found.contains("th")) found.add("th");
+        if (label.contains("\uD83C\uDDFB\uD83C\uDDF3") && !found.contains("vi")) found.add("vi");
+        if (label.contains("\uD83C\uDDEE\uD83C\uDDF7") && !found.contains("fa")) found.add("fa");
+        // Map India flag to Hindi only if no more specific Indian language was already matched
+        if (label.contains("\uD83C\uDDEE\uD83C\uDDF3")
+            && !found.contains("hi") && !found.contains("bn") && !found.contains("ta")
+            && !found.contains("te") && !found.contains("ml") && !found.contains("kn")
+            && !found.contains("pa") && !found.contains("ur")) {
+            found.add("hi");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < found.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(found.get(i));
         }
         return sb.toString();
     }
