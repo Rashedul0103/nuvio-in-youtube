@@ -503,16 +503,27 @@ public final class StremioClient {
         Result<StreamBatch> first = fetchHttpStreams(baseUrl, addonName, type, videoId);
         boolean answered = first.data != null
             && (!first.data.httpStreams.isEmpty() || first.data.skippedNonHttp > 0);
-        // A timeout has already waited long enough
-        if (answered || (first.error != null && first.error.contains("timed out"))) return first;
+        // Only retry empty 200 responses (cold scrapers) or transient network/5xx failures
+        if (answered || isNonRetryableStreamError(first.error)) return first;
         try {
-            Thread.sleep(2000L);
+            Thread.sleep(1500L);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             return first;
         }
         Result<StreamBatch> second = fetchHttpStreams(baseUrl, addonName, type, videoId);
         return second.data != null ? second : first;
+    }
+
+    private static boolean isNonRetryableStreamError(String err) {
+        if (err == null || err.isEmpty()) return false;
+        String lower = err.toLowerCase(java.util.Locale.US);
+        return lower.contains("timed out")
+            || lower.contains("blocked ")
+            || lower.contains("invalid ")
+            || lower.contains("too many redirects")
+            || lower.contains("exceeded ")
+            || lower.contains("http 4");
     }
 
     public Result<List<SubtitleCandidate>> fetchSubtitles(String baseUrl, String addonName, String type, String videoId) {
@@ -687,25 +698,46 @@ public final class StremioClient {
                 if (isRestrictedAddress(address)) return false;
             }
             return true;
+        } catch (java.net.UnknownHostException uhe) {
+            return false;
         } catch (Throwable ignored) {
             return false;
         }
     }
+
+    private static boolean isRestrictedIpv4(int a, int b, int c) {
+        return a == 0 || a == 10 || a == 127
+            || (a == 100 && b >= 64 && b <= 127)
+            || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
+            || (a == 192 && (b == 0 || b == 168))
+            || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+            || (a == 203 && b == 0 && c == 113) || a >= 224;
+    }
+
     private static boolean isRestrictedAddress(java.net.InetAddress address) {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress()
             || address.isLinkLocalAddress() || address.isSiteLocalAddress()
             || address.isMulticastAddress()) return true;
         byte[] bytes = address.getAddress();
         if (bytes.length == 4) {
-            int a = bytes[0] & 255, b = bytes[1] & 255, c = bytes[2] & 255;
-            return a == 0 || a == 10 || a == 127
-                || (a == 100 && b >= 64 && b <= 127)
-                || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
-                || (a == 192 && (b == 0 || b == 168))
-                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
-                || (a == 203 && b == 0 && c == 113) || a >= 224;
+            return isRestrictedIpv4(bytes[0] & 255, bytes[1] & 255, bytes[2] & 255);
         }
         if (bytes.length == 16) {
+            // Allow RFC 6052 NAT64/DNS64 (64:ff9b::/96) on IPv6-only mobile networks if embedded IPv4 is public
+            boolean isNat64 = (bytes[0] & 255) == 0x00 && (bytes[1] & 255) == 0x64
+                && (bytes[2] & 255) == 0xff && (bytes[3] & 255) == 0x9b
+                && bytes[4] == 0 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 0
+                && bytes[8] == 0 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0;
+            if (isNat64) {
+                return isRestrictedIpv4(bytes[12] & 255, bytes[13] & 255, bytes[14] & 255);
+            }
+            // Check embedded IPv4 inside IPv4-mapped IPv6 (::ffff:a.b.c.d)
+            boolean isMappedV4 = bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0
+                && bytes[4] == 0 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 0
+                && bytes[8] == 0 && bytes[9] == 0 && (bytes[10] & 255) == 0xff && (bytes[11] & 255) == 0xff;
+            if (isMappedV4) {
+                return isRestrictedIpv4(bytes[12] & 255, bytes[13] & 255, bytes[14] & 255);
+            }
             int first = ((bytes[0] & 255) << 8) | (bytes[1] & 255);
             return (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
                 || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff

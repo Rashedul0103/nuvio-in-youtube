@@ -71,6 +71,7 @@ export const DEFAULT_NUVIO_LAYOUT: NuvioLayoutPrefs = {
   streamSort: 'quality',
   librarySort: 'recent',
   doubleTapSeekSec: 10,
+  aspectMode: 0,
   autoExternalOnError: false,
   wifiOnlyDownloads: true,
   showPosterTitles: true,
@@ -224,6 +225,10 @@ export function sanitizeNuvioLayout(
         : base.streamSort,
     librarySort,
     doubleTapSeekSec,
+    aspectMode:
+      saved.aspectMode === 0 || saved.aspectMode === 1 || saved.aspectMode === 2
+        ? saved.aspectMode
+        : base.aspectMode,
     autoExternalOnError:
       typeof saved.autoExternalOnError === 'boolean'
         ? saved.autoExternalOnError

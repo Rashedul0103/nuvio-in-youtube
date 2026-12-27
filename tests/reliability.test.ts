@@ -457,4 +457,72 @@ test('Section 3 security, reliability, cache, and lifecycle safeguards are in pl
   assert.match(webClient, /pruneCatalogCache\(/);
 });
 
+test('Stream loading avoids thread starvation, skips permanent retries, and allows NAT64 public IPv4', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
+
+  const client = byName('StremioClient.java');
+  assert.match(client, /isNonRetryableStreamError\(/);
+  assert.match(client, /isNat64/);
+  assert.match(client, /isMappedV4/);
+  assert.match(client, /isRestrictedIpv4\(/);
+
+  const poster = byName('PosterLoader.java');
+  assert.match(poster, /isNat64/);
+  assert.match(poster, /isRestrictedIpv4\(/);
+
+  const activity = byName('StremioActivity.java');
+  assert.match(activity, /while \(doneCount < futures\.size\(\)\)/);
+  assert.match(activity, /ecs\.poll\(Math\.min\(250L, Math\.max\(80L, rem\)\), TimeUnit\.MILLISECONDS\)/);
+  assert.match(activity, /ecs\.poll\(Math\.min\(250L, rem\), TimeUnit\.MILLISECONDS\)/);
+  assert.match(activity, /Executors\.newFixedThreadPool\(4\)/);
+  assert.match(activity, /if \(!st\.addonReport\.isEmpty\(\)\)/);
+});
+
+test('all user-facing settings are exposed on Android and Web', () => {
+  // Web sanitization keeps valid aspectMode values and clamps invalid ones
+  assert.equal(sanitizeNuvioLayout({ aspectMode: 0 }, DEFAULT_NUVIO_LAYOUT).aspectMode, 0);
+  assert.equal(sanitizeNuvioLayout({ aspectMode: 1 }, DEFAULT_NUVIO_LAYOUT).aspectMode, 1);
+  assert.equal(sanitizeNuvioLayout({ aspectMode: 2 }, DEFAULT_NUVIO_LAYOUT).aspectMode, 2);
+  assert.equal(
+    sanitizeNuvioLayout({ aspectMode: 9 as 0 }, DEFAULT_NUVIO_LAYOUT).aspectMode,
+    DEFAULT_NUVIO_LAYOUT.aspectMode
+  );
+
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
+
+  const store = byName('LibraryStore.java');
+  assert.match(store, /getRemovedRowsCount\(\)/);
+  assert.match(store, /restoreAllRemovedRows\(\)/);
+  assert.match(store, /\.remove\("pref_removed_rows"\)/);
+  assert.match(store, /settings\.has\("aspect"\)\s*\?\s*settings\.optInt\("aspect",\s*0\)\s*:\s*settings\.optInt\("aspectMode",\s*0\)/);
+
+  const activity = byName('StremioActivity.java');
+  assert.match(activity, /"Default library sort"/);
+  assert.match(activity, /"Reset row order"/);
+  assert.match(activity, /"Restore deleted \(/);
+  assert.match(activity, /"Default aspect ratio"/);
+  assert.match(activity, /"Add at least 1 language above for this rule to take effect\."/);
+  assert.doesNotMatch(activity, /requireLangRow\.setVisibility\(list\.isEmpty\(\)\s*\?\s*View\.GONE/);
+
+  const preview = readFileSync(join(process.cwd(), 'src/components/MobilePreview.tsx'), 'utf8');
+  assert.match(preview, /Default library sort/);
+  assert.match(preview, /Reset row order/);
+  assert.match(preview, /Restore deleted \(/);
+  assert.match(preview, /Default aspect ratio/);
+  assert.match(preview, /Add at least 1 language above for this rule to take effect/);
+  assert.match(preview, /defaultAspectMode=/);
+  assert.match(preview, /onAspectModeChange=/);
+});
+
+
 

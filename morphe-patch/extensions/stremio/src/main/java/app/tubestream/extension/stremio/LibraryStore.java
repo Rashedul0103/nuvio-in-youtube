@@ -765,6 +765,14 @@ public final class LibraryStore {
         }
     }
 
+    public synchronized int getRemovedRowsCount() {
+        return prefs.getStringSet("pref_removed_rows", new HashSet<>()).size();
+    }
+
+    public synchronized void restoreAllRemovedRows() {
+        prefs.edit().remove("pref_removed_rows").apply();
+    }
+
     public synchronized boolean getSkipIntro() { return prefs.getBoolean("pref_skip_intro", true); }
     public synchronized void setSkipIntro(boolean v) { prefs.edit().putBoolean("pref_skip_intro", v).apply(); }
 
@@ -791,7 +799,8 @@ public final class LibraryStore {
             .remove("pref_instant_play_addon").remove("pref_instant_play_addons")
             .remove("pref_instant_play_wifi_only")
             .remove("pref_instant_play_languages").remove("pref_instant_play_require_lang")
-            .remove("pref_hidden_catalogs").remove("pref_home_order").remove("pref_skip_intro")
+            .remove("pref_hidden_catalogs").remove("pref_home_order")
+            .remove("pref_removed_rows").remove("pref_skip_intro")
             .apply();
     }
 
@@ -986,7 +995,7 @@ public final class LibraryStore {
                 setSubBackground(settings.optBoolean("subBackground", true));
                 setSubLang(settings.optString("subLang", ""));
                 setAudioLang(settings.optString("audioLang", ""));
-                setAspectMode(settings.optInt("aspect", 0));
+                setAspectMode(settings.has("aspect") ? settings.optInt("aspect", 0) : settings.optInt("aspectMode", 0));
                 setBufferMode(settings.has("buffer") ? settings.optInt("buffer", 1) : settings.optInt("bufferMode", 1));
                 setInstantPlayEnabled(settings.optBoolean("instantPlayEnabled", false));
                 setInstantPlayScope(settings.optString("instantPlayScope", "continue"));

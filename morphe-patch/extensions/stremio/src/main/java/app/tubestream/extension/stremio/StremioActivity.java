@@ -100,9 +100,9 @@ public final class StremioActivity extends Activity {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(3);
     private final ExecutorService catalogExecutor = Executors.newFixedThreadPool(3);
-    private final ExecutorService tapExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService tapExecutor = Executors.newFixedThreadPool(3);
     private final ExecutorService tapFanoutPool = Executors.newFixedThreadPool(4);
-    private final ExecutorService streamExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService streamFanoutPool = Executors.newCachedThreadPool();
     private final ExecutorService searchExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService searchFanoutPool = Executors.newFixedThreadPool(6);
@@ -3172,6 +3172,16 @@ public final class StremioActivity extends Activity {
         ));
         layoutCard.addView(spacer(5));
         layoutCard.addView(label("Auto uses the view saved in each collection.", 11, false, textSecondary));
+        layoutCard.addView(spacer(10));
+        layoutCard.addView(divider());
+        layoutCard.addView(spacer(10));
+        layoutCard.addView(label("Default library sort", 13, true, textPrimary));
+        layoutCard.addView(spacer(6));
+        layoutCard.addView(segmentedRow(
+            new String[][]{{"recent", "Recent"}, {"title", "A–Z"}, {"year", "Year"}},
+            libraryStore.getLibrarySort(),
+            val -> libraryStore.setLibrarySort(val)
+        ));
         bodyContainer.addView(layoutCard);
 
         renderRowEditor();
@@ -3225,6 +3235,35 @@ public final class StremioActivity extends Activity {
         refresh.setOnClickListener(v -> forceRefresh());
         buttons.addView(refresh, marginRight(36, 0));
         bodyContainer.addView(buttons);
+
+        int removedCount = libraryStore.getRemovedRowsCount();
+        boolean hasCustomOrder = !libraryStore.getHomeOrder().isEmpty();
+        if (removedCount > 0 || hasCustomOrder) {
+            bodyContainer.addView(spacer(8));
+            LinearLayout rowMaintenance = new LinearLayout(this);
+            rowMaintenance.setOrientation(LinearLayout.HORIZONTAL);
+            if (hasCustomOrder) {
+                Button resetOrderBtn = outlineButton("Reset row order");
+                resetOrderBtn.setOnClickListener(v -> {
+                    libraryStore.setHomeOrder(new ArrayList<>());
+                    resetHero();
+                    Toast.makeText(this, "Home row order reset.", Toast.LENGTH_SHORT).show();
+                    renderActiveTab();
+                });
+                rowMaintenance.addView(resetOrderBtn, marginRight(36, removedCount > 0 ? 8 : 0));
+            }
+            if (removedCount > 0) {
+                Button restoreBtn = outlineButton("Restore deleted (" + removedCount + ")");
+                restoreBtn.setOnClickListener(v -> {
+                    libraryStore.restoreAllRemovedRows();
+                    resetHero();
+                    Toast.makeText(this, "Deleted Home rows restored.", Toast.LENGTH_SHORT).show();
+                    renderActiveTab();
+                });
+                rowMaintenance.addView(restoreBtn, marginRight(36, 0));
+            }
+            bodyContainer.addView(rowMaintenance);
+        }
     }
 
     private void fillRowEditor(LinearLayout card, List<HomeRow> rows) {
@@ -3560,6 +3599,18 @@ public final class StremioActivity extends Activity {
         );
         note.setPadding(0, dp(6), 0, 0);
         playCard.addView(note);
+        playCard.addView(spacer(10));
+        playCard.addView(divider());
+        playCard.addView(spacer(10));
+        playCard.addView(label("Default aspect ratio", 13, true, textPrimary));
+        playCard.addView(spacer(6));
+        playCard.addView(segmentedRow(
+            new String[][]{{"0", "Fit"}, {"1", "Fill"}, {"2", "Stretch"}},
+            String.valueOf(libraryStore.getAspectMode()),
+            val -> libraryStore.setAspectMode(Integer.parseInt(val))
+        ));
+        playCard.addView(spacer(5));
+        playCard.addView(label("Applies when opening a video. Can also be changed inside the player.", 11, false, textSecondary));
         bodyContainer.addView(playCard);
 
         bodyContainer.addView(sectionHeader("Behavior"));
@@ -3833,11 +3884,18 @@ public final class StremioActivity extends Activity {
             v -> libraryStore.setInstantPlayRequireLang(v)
         );
         instantCard.addView(requireLangRow);
+        final TextView requireLangHint = label(
+            "Add at least 1 language above for this rule to take effect.",
+            10.5f, false, textSecondary
+        );
+        requireLangHint.setPadding(0, 0, 0, dp(2));
+        instantCard.addView(requireLangHint);
         final Runnable[] renderLangList = new Runnable[1];
         renderLangList[0] = () -> {
             langPriorityWrap.removeAllViews();
             List<String> list = new ArrayList<>(libraryStore.getInstantPlayLanguages());
-            requireLangRow.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
+            requireLangRow.setAlpha(list.isEmpty() ? 0.6f : 1f);
+            requireLangHint.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
             if (list.isEmpty()) {
                 TextView emptyTv = label("Any language (no language priority).", 11, false, textSecondary);
                 emptyTv.setPadding(0, dp(2), 0, dp(4));
@@ -6575,7 +6633,7 @@ public final class StremioActivity extends Activity {
                 long rem = (best != null ? soft : hard) - now;
                 if (finishedCount >= answers.length || rem <= 0L) { meta = best; break; }
                 try {
-                    Future<StremioClient.Result<JSONObject>> done = ecs.poll(rem, TimeUnit.MILLISECONDS);
+                    Future<StremioClient.Result<JSONObject>> done = ecs.poll(Math.min(250L, rem), TimeUnit.MILLISECONDS);
                     if (done == null) continue;
                     int idx = futures.indexOf(done);
                     finished[idx] = true;
@@ -6846,7 +6904,7 @@ public final class StremioActivity extends Activity {
             boolean hitDeadline = false;
             long deadline = System.currentTimeMillis() + 60000L;
 
-            for (int i = 0; i < futures.size(); i++) {
+            while (doneCount < futures.size()) {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen) break;
                 long rem = deadline - System.currentTimeMillis();
                 if (rem <= 0L) {
@@ -6854,10 +6912,9 @@ public final class StremioActivity extends Activity {
                     break;
                 }
                 try {
-                    Future<AddonStreamResult> done = ecs.poll(Math.max(80L, rem), TimeUnit.MILLISECONDS);
+                    Future<AddonStreamResult> done = ecs.poll(Math.min(250L, Math.max(80L, rem)), TimeUnit.MILLISECONDS);
                     if (done == null) {
-                        hitDeadline = true;
-                        break;
+                        continue;
                     }
                     doneCount++;
                     AddonStreamResult wrapped = done.get();
@@ -7057,7 +7114,16 @@ public final class StremioActivity extends Activity {
 
             if (st.streamsLoading || ("series".equals(st.type) && st.metaLoading)) {
                 emptyBox.addView(label("Finding playable sources…", 13, true, textPrimary));
-                TextView sub = label("Querying your enabled addons for direct HTTP streams.", 11, false, textSecondary);
+                String progressMsg = "Querying your enabled addons for direct HTTP streams.";
+                if (!st.addonReport.isEmpty()) {
+                    StringBuilder liveReport = new StringBuilder();
+                    for (java.util.Map.Entry<String, String> e : st.addonReport.entrySet()) {
+                        if (liveReport.length() > 0) liveReport.append('\n');
+                        liveReport.append(e.getKey()).append(": ").append(e.getValue());
+                    }
+                    progressMsg = liveReport.toString();
+                }
+                TextView sub = label(progressMsg, 11, false, textSecondary);
                 sub.setPadding(0, dp(3), 0, 0);
                 emptyBox.addView(sub);
             } else {

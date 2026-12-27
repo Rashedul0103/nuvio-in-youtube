@@ -194,6 +194,7 @@ export interface NuvioLayoutPrefs {
   streamSort: StreamSortOrder;
   librarySort: LibrarySortOrder;
   doubleTapSeekSec: 5 | 10 | 15 | 30;
+  aspectMode?: 0 | 1 | 2;
   bufferMode?: BufferMode;
   folderView?: FolderViewMode;
   autoExternalOnError: boolean;

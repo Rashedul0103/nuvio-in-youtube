@@ -541,22 +541,36 @@ public final class PosterLoader {
                     || address.isMulticastAddress()) return false;
                 byte[] b = address.getAddress();
                 if (b.length == 4) {
-                    int a = b[0] & 255, x = b[1] & 255, z = b[2] & 255;
-                    if (a == 0 || a == 10 || a == 127 || (a == 100 && x >= 64 && x <= 127)
-                        || (a == 169 && x == 254) || (a == 172 && x >= 16 && x <= 31)
-                        || (a == 192 && (x == 0 || x == 168))
-                        || (a == 198 && (x == 18 || x == 19 || (x == 51 && z == 100)))
-                        || (a == 203 && x == 0 && z == 113) || a >= 224) return false;
+                    if (isRestrictedIpv4(b[0] & 255, b[1] & 255, b[2] & 255)) return false;
                 } else if (b.length == 16) {
-                    int first = ((b[0] & 255) << 8) | (b[1] & 255);
-                    if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-                        || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff) return false;
+                    boolean isNat64 = (b[0] & 255) == 0x00 && (b[1] & 255) == 0x64
+                        && (b[2] & 255) == 0xff && (b[3] & 255) == 0x9b
+                        && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0
+                        && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0;
+                    boolean isMappedV4 = b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0
+                        && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0
+                        && b[8] == 0 && b[9] == 0 && (b[10] & 255) == 0xff && (b[11] & 255) == 0xff;
+                    if (isNat64 || isMappedV4) {
+                        if (isRestrictedIpv4(b[12] & 255, b[13] & 255, b[14] & 255)) return false;
+                    } else {
+                        int first = ((b[0] & 255) << 8) | (b[1] & 255);
+                        if ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+                            || (first & 0xff00) == 0xff00 || first < 0x2000 || first > 0x3fff) return false;
+                    }
                 } else return false;
             }
             return true;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static boolean isRestrictedIpv4(int a, int x, int z) {
+        return a == 0 || a == 10 || a == 127 || (a == 100 && x >= 64 && x <= 127)
+            || (a == 169 && x == 254) || (a == 172 && x >= 16 && x <= 31)
+            || (a == 192 && (x == 0 || x == 168))
+            || (a == 198 && (x == 18 || x == 19 || (x == 51 && z == 100)))
+            || (a == 203 && x == 0 && z == 113) || a >= 224;
     }
 
     private static byte[] downloadBytes(String urlString, int maxBytes) {

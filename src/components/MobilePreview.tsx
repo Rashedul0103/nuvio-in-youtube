@@ -1535,6 +1535,9 @@ export function MobilePreview({
           if (mapped.bufferMode === undefined && typeof mapped.buffer === 'number') {
             mapped.bufferMode = mapped.buffer;
           }
+          if (mapped.aspectMode === undefined && typeof mapped.aspect === 'number') {
+            mapped.aspectMode = mapped.aspect;
+          }
           setLayoutPrefs((prev) => sanitizeNuvioLayout(mapped as Partial<NuvioLayoutPrefs>, prev));
         }
 
@@ -3754,6 +3757,21 @@ export function MobilePreview({
                             Auto uses the view saved in each collection.
                           </p>
                         </div>
+
+                        <div className="h-px bg-[var(--yt-border)]" />
+
+                        <div className="space-y-1.5">
+                          <p className="text-[13px] font-bold">Default library sort</p>
+                          <SettingsSegmentedRow
+                            options={[
+                              { id: 'recent', label: 'Recent' },
+                              { id: 'title', label: 'A–Z' },
+                              { id: 'year', label: 'Year' },
+                            ] as const}
+                            value={layoutPrefs.librarySort || 'recent'}
+                            onChange={(val) => setLayoutPrefs((p) => ({ ...p, librarySort: val }))}
+                          />
+                        </div>
                       </SettingsCard>
 
                       <SettingsSectionHeader
@@ -3921,6 +3939,40 @@ export function MobilePreview({
                           ↻ Refresh
                         </button>
                       </div>
+
+                      {(() => {
+                        const removedCount = Object.values(removedHomeRows).filter(Boolean).length;
+                        const hasCustomOrder = homeRowOrder.length > 0;
+                        if (removedCount === 0 && !hasCustomOrder) return null;
+                        return (
+                          <div className="flex gap-2 pt-1.5">
+                            {hasCustomOrder && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHomeRowOrder([]);
+                                  showNotice('Home row order reset');
+                                }}
+                                className="flex-1 h-9 rounded-[10px] border border-[var(--yt-border)] bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-[12px] font-semibold transition-colors"
+                              >
+                                Reset row order
+                              </button>
+                            )}
+                            {removedCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRemovedHomeRows({});
+                                  showNotice('Deleted Home rows restored');
+                                }}
+                                className="flex-1 h-9 rounded-[10px] border border-[var(--yt-border)] bg-[var(--yt-surface)] hover:bg-[var(--yt-surface-2)] text-[12px] font-semibold transition-colors"
+                              >
+                                Restore deleted ({removedCount})
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </>
                   )}
 
@@ -4163,6 +4215,24 @@ export function MobilePreview({
                           />
                           <p className="text-[11px] text-[var(--yt-muted)] leading-snug pt-0.5">
                             Less data saves mobile data. Fewer pauses buffers further ahead for smoother playback. Applies to the next video.
+                          </p>
+                        </div>
+
+                        <div className="h-px bg-[var(--yt-border)]" />
+
+                        <div className="space-y-1.5">
+                          <p className="text-[13px] font-bold">Default aspect ratio</p>
+                          <SettingsSegmentedRow
+                            options={[
+                              { id: 0, label: 'Fit' },
+                              { id: 1, label: 'Fill' },
+                              { id: 2, label: 'Stretch' },
+                            ] as const}
+                            value={layoutPrefs.aspectMode ?? 0}
+                            onChange={(val) => setLayoutPrefs((p) => ({ ...p, aspectMode: val }))}
+                          />
+                          <p className="text-[11px] text-[var(--yt-muted)] leading-snug pt-0.5">
+                            Applies when opening a video. Can also be changed inside the player.
                           </p>
                         </div>
                       </SettingsCard>
@@ -4514,71 +4584,75 @@ export function MobilePreview({
                                         Any language (no language priority).
                                       </p>
                                     ) : (
-                                      <>
-                                        <div className="space-y-1.5">
-                                          {prefLangs.map((code, idx) => (
-                                            <div
-                                              key={`${code}:${idx}`}
-                                              className="flex items-center gap-2 rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] px-2 py-1.5"
+                                      <div className="space-y-1.5">
+                                        {prefLangs.map((code, idx) => (
+                                          <div
+                                            key={`${code}:${idx}`}
+                                            className="flex items-center gap-2 rounded-[8px] border border-[var(--yt-border)] bg-[var(--yt-bg)] px-2 py-1.5"
+                                          >
+                                            <span className="h-5 w-5 rounded-[6px] bg-[var(--yt-accent)] text-white text-[10.5px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                                              {idx + 1}
+                                            </span>
+                                            <span className="flex-1 min-w-0 truncate text-[11.5px] font-semibold">
+                                              {getInstantPlayLangLabel(code)}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              disabled={idx === 0}
+                                              aria-label={`Move ${code} up`}
+                                              onClick={() => {
+                                                if (idx === 0) return;
+                                                const next = [...prefLangs];
+                                                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                                setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                              }}
+                                              className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
                                             >
-                                              <span className="h-5 w-5 rounded-[6px] bg-[var(--yt-accent)] text-white text-[10.5px] font-bold flex items-center justify-center shrink-0 tabular-nums">
-                                                {idx + 1}
-                                              </span>
-                                              <span className="flex-1 min-w-0 truncate text-[11.5px] font-semibold">
-                                                {getInstantPlayLangLabel(code)}
-                                              </span>
-                                              <button
-                                                type="button"
-                                                disabled={idx === 0}
-                                                aria-label={`Move ${code} up`}
-                                                onClick={() => {
-                                                  if (idx === 0) return;
-                                                  const next = [...prefLangs];
-                                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
-                                                }}
-                                                className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
-                                              >
-                                                <ChevronUp className="h-3.5 w-3.5" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={idx === prefLangs.length - 1}
-                                                aria-label={`Move ${code} down`}
-                                                onClick={() => {
-                                                  if (idx === prefLangs.length - 1) return;
-                                                  const next = [...prefLangs];
-                                                  [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
-                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
-                                                }}
-                                                className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
-                                              >
-                                                <ChevronDown className="h-3.5 w-3.5" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                aria-label={`Remove ${code}`}
-                                                onClick={() => {
-                                                  const next = prefLangs.filter((_, i) => i !== idx);
-                                                  setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
-                                                }}
-                                                className="h-6 w-6 rounded flex items-center justify-center text-[#FF4E45] hover:bg-[#FF4E45]/10"
-                                              >
-                                                <X className="h-3.5 w-3.5" />
-                                              </button>
-                                            </div>
-                                          ))}
-                                        </div>
-                                        <SettingsToggleRow
-                                          title="Require preferred language"
-                                          subtitle="Open Details if no stream matches a listed language"
-                                          checked={Boolean(layoutPrefs.instantPlayRequireLang)}
-                                          onChange={(v) =>
-                                            setLayoutPrefs((p) => ({ ...p, instantPlayRequireLang: v }))
-                                          }
-                                        />
-                                      </>
+                                              <ChevronUp className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={idx === prefLangs.length - 1}
+                                              aria-label={`Move ${code} down`}
+                                              onClick={() => {
+                                                if (idx === prefLangs.length - 1) return;
+                                                const next = [...prefLangs];
+                                                [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                                                setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                              }}
+                                              className="h-6 w-6 rounded flex items-center justify-center text-[var(--yt-muted)] hover:text-[var(--yt-text)] disabled:opacity-25"
+                                            >
+                                              <ChevronDown className="h-3.5 w-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              aria-label={`Remove ${code}`}
+                                              onClick={() => {
+                                                const next = prefLangs.filter((_, i) => i !== idx);
+                                                setLayoutPrefs((p) => ({ ...p, instantPlayLanguages: next }));
+                                              }}
+                                              className="h-6 w-6 rounded flex items-center justify-center text-[#FF4E45] hover:bg-[#FF4E45]/10"
+                                            >
+                                              <X className="h-3.5 w-3.5" />
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
                                     )}
+                                    <div className={prefLangs.length === 0 ? 'opacity-60' : ''}>
+                                      <SettingsToggleRow
+                                        title="Require preferred language"
+                                        subtitle={
+                                          prefLangs.length === 0
+                                            ? 'Add at least 1 language above for this rule to take effect'
+                                            : 'Open Details if no stream matches a listed language'
+                                        }
+                                        checked={Boolean(layoutPrefs.instantPlayRequireLang)}
+                                        onChange={(v) =>
+                                          setLayoutPrefs((p) => ({ ...p, instantPlayRequireLang: v }))
+                                        }
+                                      />
+                                    </div>
                                   </div>
                                 );
                               })()}
@@ -4957,6 +5031,9 @@ export function MobilePreview({
                               showNotice(`Removed ${pendingDeleteRow.title}`);
                             } else {
                               setLayoutPrefs(DEFAULT_NUVIO_LAYOUT);
+                              setHomeRowOrder([]);
+                              setHiddenHomeRows({});
+                              setRemovedHomeRows({});
                               showNotice('Settings reset to defaults');
                             }
                             setConfirmAction(null);
@@ -5532,6 +5609,19 @@ export function MobilePreview({
             reuseHostOverlay={patchConfig.reuseHostOverlay}
             hostPlayerReuse={patchConfig.playerMode === 'native-host-reuse'}
             doubleTapSeekSec={layoutPrefs.doubleTapSeekSec || 10}
+            defaultAspectMode={
+              layoutPrefs.aspectMode === 1
+                ? 'fill'
+                : layoutPrefs.aspectMode === 2
+                ? 'stretch'
+                : 'fit'
+            }
+            onAspectModeChange={(mode) =>
+              setLayoutPrefs((p) => ({
+                ...p,
+                aspectMode: mode === 'fill' ? 1 : mode === 'stretch' ? 2 : 0,
+              }))
+            }
             autoplayNext={layoutPrefs.autoplayNext ?? true}
             autoExternalOnError={Boolean(layoutPrefs.autoExternalOnError)}
             availableStreams={sortedStreams}
