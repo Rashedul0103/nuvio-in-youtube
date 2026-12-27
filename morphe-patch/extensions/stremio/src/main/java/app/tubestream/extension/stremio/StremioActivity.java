@@ -201,16 +201,77 @@ public final class StremioActivity extends Activity {
     private int heroCardHeight;
     private LinearLayout homeBannerSlot;
 
+    private static final long HERO_INTERVAL_MS = 6500L;
+    // +1 / -1 while the next hero card should slide in from that side
+    private int heroSlideDir;
+    private boolean heroTouched;
+
+    // Keeps ticking from onResume to onPause, so a re-render can never leave the hero frozen
     private final Runnable heroAutoAdvance = new Runnable() {
         @Override
         public void run() {
-            if ("home".equals(activeTab) && heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
-                heroIndex = (heroIndex + 1) % heroItems.size();
-                renderHeroCard();
-                main.postDelayed(this, 6500L);
+            if (!heroTouched && "home".equals(activeTab) && activeDetails == null && activeAddonCollection == null
+                    && heroSlot != null && heroSlot.isAttachedToWindow()
+                    && heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
+                showHero(heroIndex + 1, 1);
             }
+            restartHeroTimer();
         }
     };
+
+    private void restartHeroTimer() {
+        main.removeCallbacks(heroAutoAdvance);
+        main.postDelayed(heroAutoAdvance, HERO_INTERVAL_MS);
+    }
+
+    private void showHero(int index, int direction) {
+        if (heroItems.isEmpty()) return;
+        heroIndex = Math.floorMod(index, heroItems.size());
+        heroSlideDir = direction;
+        renderHeroCard();
+    }
+
+    /** Horizontal drags change the hero; taps still open it and vertical drags still scroll. */
+    private void attachHeroSwipe(View card) {
+        final float[] down = new float[2];
+        final boolean[] swiping = {false};
+        final int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        card.setOnTouchListener((v, ev) -> {
+            float dx = ev.getRawX() - down[0];
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    down[0] = ev.getRawX();
+                    down[1] = ev.getRawY();
+                    swiping[0] = false;
+                    heroTouched = true;
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (!swiping[0] && heroItems.size() > 1 && Math.abs(dx) > slop
+                            && Math.abs(dx) > Math.abs(ev.getRawY() - down[1])) {
+                        swiping[0] = true;
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                        v.setPressed(false);
+                        v.cancelLongPress();
+                    }
+                    if (swiping[0]) v.setTranslationX(dx * 0.35f);
+                    return swiping[0];
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    heroTouched = false;
+                    restartHeroTimer();
+                    if (!swiping[0]) return false;
+                    if (ev.getActionMasked() == MotionEvent.ACTION_UP && Math.abs(dx) > dp(48)) {
+                        int dir = dx < 0 ? 1 : -1;
+                        showHero(heroIndex + dir, dir);
+                    } else {
+                        v.animate().translationX(0f).setDuration(150).start();
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
+    }
 
     private static final class LoadedAddon {
         final String manifestUrl;
@@ -492,10 +553,9 @@ public final class StremioActivity extends Activity {
                 refreshDetailsActionRow(activeDetails);
             } else if ("library".equals(activeTab) || ("home".equals(activeTab) && libraryStore.getHideWatched())) {
                 renderActiveTab();
-            } else if ("home".equals(activeTab) && heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
-                main.removeCallbacks(heroAutoAdvance);
-                main.postDelayed(heroAutoAdvance, 6500L);
             }
+            heroTouched = false;
+            restartHeroTimer();
             PosterLoader.scheduleVisibilityCheck();
         } catch (Throwable t) {
             showStartupError(t);
@@ -660,7 +720,6 @@ public final class StremioActivity extends Activity {
 
     private void reloadAddonsAndRender() {
         final int requestId = ++reloadGeneration;
-        main.removeCallbacks(heroAutoAdvance);
         if (addons.isEmpty()) {
             bodyContainer.removeAllViews();
             bodyContainer.addView(label("Loading addons...", 13, false, textSecondary));
@@ -778,7 +837,6 @@ public final class StremioActivity extends Activity {
         if (!"library".equals(tab)) {
             main.removeCallbacks(downloadsPollRunnable);
         }
-        main.removeCallbacks(heroAutoAdvance);
         finishPullToRefresh();
         renderBottomNav();
         renderActiveTab();
@@ -1156,7 +1214,7 @@ public final class StremioActivity extends Activity {
     }
 
     private void renderActiveTab() {
-        main.removeCallbacks(heroAutoAdvance);
+        heroTouched = false;
         PosterLoader.clearPending();
         String key = screenKey();
         if (renderedKey != null && mainScroll != null) scrollMemory.put(renderedKey, mainScroll.getScrollY());
@@ -1647,7 +1705,6 @@ public final class StremioActivity extends Activity {
 
     private void renderHeroCard() {
         if (heroSlot == null || heroItems.isEmpty()) return;
-        main.removeCallbacks(heroAutoAdvance);
         heroSlot.removeAllViews();
 
         JSONObject item = heroItems.get(heroIndex % heroItems.size());
@@ -1768,8 +1825,8 @@ public final class StremioActivity extends Activity {
                 dlp.setMargins(0, 0, dp(5), 0);
                 final int idx = i;
                 dot.setOnClickListener(v -> {
-                    heroIndex = idx;
-                    renderHeroCard();
+                    showHero(idx, idx > heroIndex ? 1 : -1);
+                    restartHeroTimer();
                 });
                 dots.addView(dot, dlp);
             }
@@ -1778,11 +1835,15 @@ public final class StremioActivity extends Activity {
 
         card.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
         card.setOnClickListener(v -> openCardTarget(id, type, title, poster, item, false, null, null));
+        attachHeroSwipe(card);
         heroSlot.addView(card);
         if (heroSlot.getParent() == bodyContainer) setHomeFullBleed(true);
 
-        if (heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
-            main.postDelayed(heroAutoAdvance, 6500L);
+        if (heroSlideDir != 0) {
+            card.setTranslationX(heroSlideDir * getResources().getDisplayMetrics().widthPixels * 0.3f);
+            card.setAlpha(0.3f);
+            card.animate().translationX(0f).alpha(1f).setDuration(240).start();
+            heroSlideDir = 0;
         }
     }
 
