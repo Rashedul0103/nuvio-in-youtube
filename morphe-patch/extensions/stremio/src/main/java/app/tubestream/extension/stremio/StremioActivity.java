@@ -101,7 +101,7 @@ public final class StremioActivity extends Activity {
     private final ExecutorService executor = Executors.newFixedThreadPool(3);
     private final ExecutorService catalogExecutor = Executors.newFixedThreadPool(3);
     private final ExecutorService tapExecutor = Executors.newFixedThreadPool(3);
-    private final ExecutorService tapFanoutPool = Executors.newFixedThreadPool(4);
+    private final ExecutorService tapFanoutPool = Executors.newCachedThreadPool();
     private final ExecutorService streamExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService streamFanoutPool = Executors.newCachedThreadPool();
     private final ExecutorService searchExecutor = Executors.newSingleThreadExecutor();
@@ -1001,6 +1001,7 @@ public final class StremioActivity extends Activity {
 
         if (activeDetails != null) {
             DetailsPageState st = activeDetails;
+            StremioClient.clearStreamCache();
             if ("series".equals(st.type) && st.selectedVideoId == null) {
                 startDetailsMetaLoad(st, detailsGeneration);
             } else {
@@ -6548,13 +6549,24 @@ public final class StremioActivity extends Activity {
      */
     private List<LoadedAddon> addonsForLookup() {
         List<LoadedAddon> out = new ArrayList<>(addons);
-        for (int i = 0; i < out.size(); i++) {
-            LoadedAddon old = out.get(i);
+        List<LoadedAddon> offline = new ArrayList<>();
+        List<Future<StremioClient.Result<JSONObject>>> pending = new ArrayList<>();
+        for (LoadedAddon old : out) {
             if (!OFFLINE_ADDON_NAME.equals(old.name) || !addonStore.isEnabled(old.manifestUrl)) continue;
-            JSONObject manifest = client.fetchManifest(old.manifestUrl).data;
+            try {
+                pending.add(manifestPool.submit(() -> client.fetchManifest(old.manifestUrl)));
+                offline.add(old);
+            } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < offline.size(); i++) {
+            LoadedAddon old = offline.get(i);
+            JSONObject manifest = null;
+            try {
+                manifest = pending.get(i).get().data;
+            } catch (Throwable ignored) {}
             if (manifest == null) continue;
             LoadedAddon fresh = new LoadedAddon(old.manifestUrl, manifest);
-            out.set(i, fresh);
+            out.set(out.indexOf(old), fresh);
             main.post(() -> {
                 int at = addons.indexOf(old);
                 if (at >= 0) addons.set(at, fresh);
@@ -6614,7 +6626,7 @@ public final class StremioActivity extends Activity {
             }
 
             // Episode ids differ between addons, so prefer the first addon in the user's order
-            long soft = System.currentTimeMillis() + 4500L;
+            long soft = System.currentTimeMillis() + 2500L;
             long hard = System.currentTimeMillis() + 22000L;
             boolean wantVideos = "series".equals(st.type);
             JSONObject[] answers = new JSONObject[futures.size()];
@@ -7141,6 +7153,7 @@ public final class StremioActivity extends Activity {
 
                 Button retry = outlineButton("Retry sources");
                 retry.setOnClickListener(v -> {
+                    StremioClient.clearStreamCache();
                     if ("series".equals(st.type) && st.selectedVideoId == null) {
                         startDetailsMetaLoad(st, detailsGeneration);
                     } else {
@@ -7179,7 +7192,10 @@ public final class StremioActivity extends Activity {
                 reportTv.setPadding(dp(4), dp(8), dp(4), dp(4));
                 st.sourcesListWrap.addView(reportTv);
                 Button again = outlineButton("Reload sources");
-                again.setOnClickListener(v -> startDetailsStreamLoad(st, detailsGeneration));
+                again.setOnClickListener(v -> {
+                    StremioClient.clearStreamCache();
+                    startDetailsStreamLoad(st, detailsGeneration);
+                });
                 LinearLayout.LayoutParams againLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
                 againLp.setMargins(0, dp(4), 0, dp(6));

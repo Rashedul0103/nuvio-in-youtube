@@ -2415,11 +2415,14 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private List<StremioClient.StreamCandidate> fetchStreams(String type, String id) {
         List<StremioClient.StreamCandidate> out = new ArrayList<>();
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
-        List<java.util.concurrent.Future<List<StremioClient.StreamCandidate>>> pending = new ArrayList<>();
+        java.util.concurrent.CompletionService<List<StremioClient.StreamCandidate>> done =
+            new java.util.concurrent.ExecutorCompletionService<>(pool);
+        int asked = 0;
         try {
             for (String url : addonStore.getManifestUrls()) {
                 if (!addonStore.isEnabled(url)) continue;
-                pending.add(pool.submit(() -> {
+                asked++;
+                done.submit(() -> {
                     StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
                     if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", type, id)) {
                         return Collections.<StremioClient.StreamCandidate>emptyList();
@@ -2428,11 +2431,21 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                         client.fetchHttpStreamsWithRetry(url, mRes.data.optString("name", "Addon"), type, id);
                     return res.data != null ? res.data.httpStreams
                         : Collections.<StremioClient.StreamCandidate>emptyList();
-                }));
+                });
             }
-            for (java.util.concurrent.Future<List<StremioClient.StreamCandidate>> f : pending) {
+            // Once something has arrived, the remaining addons get a few seconds more
+            long deadline = System.currentTimeMillis() + 60_000L;
+            boolean shortened = false;
+            for (int i = 0; i < asked; i++) {
+                java.util.concurrent.Future<List<StremioClient.StreamCandidate>> f = done.poll(
+                    Math.max(0L, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (f == null) break;
                 try {
                     out.addAll(f.get());
+                    if (!shortened && !out.isEmpty()) {
+                        shortened = true;
+                        deadline = Math.min(deadline, System.currentTimeMillis() + 6_000L);
+                    }
                 } catch (java.util.concurrent.ExecutionException ignored) {
                     // one broken addon must not hide the others
                 }

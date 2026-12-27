@@ -61,6 +61,7 @@ public final class StremioClient {
     /** Makes the next requests go to the network; saved copies remain the offline fallback. */
     public void expireCached() {
         expireBeforeMs = System.currentTimeMillis();
+        STREAM_CACHE.evictAll();
         COLLECTIONS_RAW_CACHE.evictAll();
         COLLECTIONS_MISS_CACHE.evictAll();
     }
@@ -76,6 +77,7 @@ public final class StremioClient {
 
     public static void clearCache(Context context) {
         MEM_CACHE.evictAll();
+        STREAM_CACHE.evictAll();
         COLLECTIONS_RAW_CACHE.evictAll();
         COLLECTIONS_MISS_CACHE.evictAll();
         try {
@@ -381,6 +383,8 @@ public final class StremioClient {
             boolean reusable = false;
             try {
                 URL parsed = new URL(current);
+                // Throws when offline or the name is unknown, which is reported as unreachable below
+                java.net.InetAddress.getByName(parsed.getHost());
                 if (!isSafeRedirectTarget(parsed)) {
                     return Result.fail("Blocked private or reserved network address.");
                 }
@@ -434,13 +438,32 @@ public final class StremioClient {
         return Result.fail("Too many redirects.");
     }
 
+    // Debrid links expire, so a source list is only reused for a few minutes
+    private static final long TTL_STREAMS_MS = 5L * 60L * 1000L;
+    private static final LruCache<String, StreamEntry> STREAM_CACHE = new LruCache<>(24);
+
+    private static final class StreamEntry {
+        final StreamBatch batch;
+        final long storedAtMs = System.currentTimeMillis();
+        StreamEntry(StreamBatch batch) { this.batch = batch; }
+    }
+
+    /** For Retry, Reload and pull-to-refresh, which must ask the addons again. */
+    public static void clearStreamCache() {
+        STREAM_CACHE.evictAll();
+    }
+
     public Result<StreamBatch> fetchHttpStreams(String baseUrl, String addonName, String type, String videoId) {
         try {
             String encodedType = encodeSegment(type);
             String encodedId = encodeSegment(videoId);
-            // Never cache stream responses (debrid URLs often expire); use longer timeout for cold scraping/TLS
+            String url_ = buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId));
+            StreamEntry saved = STREAM_CACHE.get(url_);
+            if (saved != null && System.currentTimeMillis() - saved.storedAtMs < TTL_STREAMS_MS) {
+                return Result.ok(saved.batch);
+            }
             Result<JSONObject> res = getJson(
-                buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId)),
+                url_,
                 STREAM_CONNECT_TIMEOUT_MS,
                 STREAM_READ_TIMEOUT_MS
             );
@@ -489,6 +512,7 @@ public final class StremioClient {
                     detectLanguages(combinedMeta)
                 ));
             }
+            if (!batch.httpStreams.isEmpty()) STREAM_CACHE.put(url_, new StreamEntry(batch));
             return Result.ok(batch);
         } catch (Throwable t) {
             return Result.fail("Stream lookup failed.");
@@ -764,6 +788,8 @@ public final class StremioClient {
             boolean reusable = false;
             try {
                 URL parsed = new URL(current);
+                // Throws when offline or the name is unknown, which is reported as unreachable below
+                java.net.InetAddress.getByName(parsed.getHost());
                 if (!isSafeRedirectTarget(parsed)) {
                     return Result.fail("Blocked private or reserved network address.");
                 }
