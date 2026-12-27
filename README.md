@@ -17,6 +17,19 @@ A patch source for use with Morphe. It adds a Stremio/Nuvio-style addon browser 
 
 Only Cinemeta, a movie and series catalogue, is preinstalled. No stream sources are included. You add your own addons and are responsible for what you access through them.
 
+## Screenshots
+
+<table>
+<tr>
+<td align="center" width="25%"><img src="docs/screenshots/home.jpg" alt="Home"><br>Home</td>
+<td align="center" width="25%"><img src="docs/screenshots/details.jpg" alt="Details and sources"><br>Details and sources</td>
+<td align="center" width="25%"><img src="docs/screenshots/search.jpg" alt="Search"><br>Search</td>
+<td align="center" width="25%"><img src="docs/screenshots/settings.jpg" alt="Settings"><br>Settings</td>
+</tr>
+</table>
+
+<p align="center"><img src="docs/screenshots/player.jpg" alt="Player" width="80%"><br>Player</p>
+
 ## Requirements
 
 - Android 10 or newer
