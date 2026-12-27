@@ -251,7 +251,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private TextView timeEnd;
     private FrameLayout centerControls;
     private FrameLayout centerPlaySlot;
-    private ProgressBar bufferingSpinner;
+    private View bufferingSpinner;
     private View dockSubDot;
     private Button unlockBtn;
     private TextView gestureHud;
@@ -452,13 +452,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         ));
 
         // Subtle buffering spinner shown during STATE_BUFFERING
-        bufferingSpinner = new ProgressBar(this);
-        bufferingSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
-        bufferingSpinner.setBackground(pillBg(Color.argb(165, 0, 0, 0), 38));
-        bufferingSpinner.setPadding(dp(9), dp(9), dp(9), dp(9));
+        bufferingSpinner = new LoadingRingView(this);
         bufferingSpinner.setContentDescription("Loading");
         bufferingSpinner.setVisibility(View.GONE);
-        root.addView(bufferingSpinner, new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER));
+        root.addView(bufferingSpinner, new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER));
 
         // Transient HUD for brightness / volume / seek swipes & double-tap seeks
         gestureHud = new TextView(this);
