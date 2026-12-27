@@ -500,11 +500,14 @@ public final class StremioClient {
      * on the first, cold request and answer properly moments later.
      */
     public Result<StreamBatch> fetchHttpStreamsWithRetry(String baseUrl, String addonName, String type, String videoId) {
+        long startedMs = System.currentTimeMillis();
         Result<StreamBatch> first = fetchHttpStreams(baseUrl, addonName, type, videoId);
         boolean answered = first.data != null
             && (!first.data.httpStreams.isEmpty() || first.data.skippedNonHttp > 0);
         // Only retry empty 200 responses (cold scrapers) or transient network/5xx failures
-        if (answered || isNonRetryableStreamError(first.error)) return first;
+        // A slow first answer leaves no room for a second one inside the caller's time limit
+        if (answered || isNonRetryableStreamError(first.error)
+                || System.currentTimeMillis() - startedMs > 10_000L) return first;
         try {
             Thread.sleep(1500L);
         } catch (InterruptedException ie) {
