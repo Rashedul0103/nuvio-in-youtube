@@ -5511,6 +5511,7 @@ public final class StremioActivity extends Activity {
         Button watchMarkBtn;
         TextView sourcesEpTag;
         TextView sourcesStatusTv;
+        String preferredVideoId; // episode to select once the list arrives
         final java.util.Map<String, String> addonReport = new java.util.LinkedHashMap<>();
         HorizontalScrollView filterChipScroll;
         LinearLayout filterChipRow;
@@ -5609,17 +5610,6 @@ public final class StremioActivity extends Activity {
         }
     }
 
-    private String instantPlayQualityKey(String q) {
-        if (q == null) return "unknown";
-        String lower = q.trim().toLowerCase(java.util.Locale.US);
-        if (lower.contains("4k") || lower.contains("2160") || lower.contains("uhd")) return "4k";
-        if (lower.contains("1080") || lower.contains("fhd")) return "1080p";
-        if (lower.contains("720")) return "720p";
-        if (lower.contains("480") || lower.contains("sd") || lower.contains("360") || lower.contains("576")) return "480p";
-        if (lower.contains("auto") || lower.contains("adaptive")) return "auto";
-        return "unknown";
-    }
-
     private int instantPlayAddonPriority(String addonName, List<String> preferredAddons) {
         if (preferredAddons == null || preferredAddons.isEmpty()) return 0;
         String target = addonName != null ? addonName.trim().toLowerCase(java.util.Locale.US) : "";
@@ -5630,52 +5620,6 @@ public final class StremioActivity extends Activity {
             }
         }
         return Integer.MAX_VALUE;
-    }
-
-    private int instantPlayQualityPriority(String quality, List<String> allowedQualities) {
-        if (allowedQualities == null || allowedQualities.isEmpty()) return 0;
-        String qKey = instantPlayQualityKey(quality);
-        int idx = allowedQualities.indexOf(qKey);
-        return idx >= 0 ? idx : Integer.MAX_VALUE;
-    }
-
-    private int instantPlayLanguagePriority(String streamLanguages, List<String> preferredLanguages) {
-        if (preferredLanguages == null || preferredLanguages.isEmpty()) return 0;
-        if (streamLanguages == null || streamLanguages.isEmpty()) return Integer.MAX_VALUE;
-        String[] parts = streamLanguages.split(",");
-        int best = Integer.MAX_VALUE;
-        for (String part : parts) {
-            String code = part.trim().toLowerCase(java.util.Locale.US);
-            if (code.isEmpty()) continue;
-            int idx = preferredLanguages.indexOf(code);
-            if (idx >= 0 && idx < best) best = idx;
-        }
-        return best;
-    }
-
-    private boolean matchesInstantPlayRules(
-        StremioClient.StreamCandidate sc,
-        List<String> allowedQualities,
-        double maxSizeGb,
-        List<String> preferredLanguages,
-        boolean requireLang
-    ) {
-        if (sc == null || sc.url == null || sc.url.trim().isEmpty()) return false;
-        if (allowedQualities != null && !allowedQualities.isEmpty()) {
-            String qKey = instantPlayQualityKey(sc.quality);
-            if (!allowedQualities.contains(qKey)) return false;
-        }
-        if (maxSizeGb > 0.0) {
-            if (sc.sizeBytes <= 0) return false;
-            long maxBytes = Math.round(maxSizeGb * 1024.0 * 1024.0 * 1024.0);
-            if (sc.sizeBytes > maxBytes) return false;
-        }
-        if (requireLang && preferredLanguages != null && !preferredLanguages.isEmpty()) {
-            if (instantPlayLanguagePriority(sc.languages, preferredLanguages) == Integer.MAX_VALUE) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private void sortInstantPlayCandidates(
@@ -5689,11 +5633,11 @@ public final class StremioActivity extends Activity {
             int pa = instantPlayAddonPriority(a.addonName, preferredAddons);
             int pb = instantPlayAddonPriority(b.addonName, preferredAddons);
             if (pa != pb) return Integer.compare(pa, pb);
-            int la = instantPlayLanguagePriority(a.languages, preferredLanguages);
-            int lb = instantPlayLanguagePriority(b.languages, preferredLanguages);
+            int la = InstantPlayRules.languagePriority(a.languages, preferredLanguages);
+            int lb = InstantPlayRules.languagePriority(b.languages, preferredLanguages);
             if (la != lb) return Integer.compare(la, lb);
-            int qa = instantPlayQualityPriority(a.quality, allowedQualities);
-            int qb = instantPlayQualityPriority(b.quality, allowedQualities);
+            int qa = InstantPlayRules.qualityPriority(a.quality, allowedQualities);
+            int qb = InstantPlayRules.qualityPriority(b.quality, allowedQualities);
             if (qa != qb) return Integer.compare(qa, qb);
             if ("size".equals(sortMode)) {
                 return Long.compare(
@@ -5825,13 +5769,22 @@ public final class StremioActivity extends Activity {
     private void fallbackToDetailsFromInstantPlay(
         int gen, String reason, String metaId, String type, String fallbackName, String fallbackPoster, JSONObject preview
     ) {
+        fallbackToDetailsFromInstantPlay(gen, reason, metaId, type, fallbackName, fallbackPoster, preview, null);
+    }
+
+    private void fallbackToDetailsFromInstantPlay(
+        int gen, String reason, String metaId, String type, String fallbackName, String fallbackPoster,
+        JSONObject preview, String videoId
+    ) {
         main.post(() -> {
             if (gen != instantPlayGeneration || isFinishing() || isDestroyed()) return;
             cancelInstantPlay();
             if (reason != null && !reason.isEmpty()) {
-                Toast.makeText(this, reason, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, reason, Toast.LENGTH_LONG).show();
             }
             openDetailsDialog(metaId, type, fallbackName, fallbackPoster, preview);
+            // Show the sources of the episode that was about to play, not the default one
+            if (activeDetails != null) activeDetails.preferredVideoId = videoId;
         });
     }
 
@@ -5846,10 +5799,9 @@ public final class StremioActivity extends Activity {
         String title = preview != null ? preview.optString("name", fallbackName) : fallbackName;
         String poster = preview != null ? preview.optString("poster", fallbackPoster) : fallbackPoster;
         final List<String> allowedQuals = libraryStore.getInstantPlayQualities();
-        final double maxSizeGb = libraryStore.getInstantPlayMaxSizeGbDouble();
+        final InstantPlayRules rules = new InstantPlayRules(libraryStore);
         final List<String> prefAddons = libraryStore.getInstantPlayAddons();
         final List<String> prefLangs = libraryStore.getInstantPlayLanguages();
-        final boolean requireLang = libraryStore.getInstantPlayRequireLang();
 
         showInstantPlayOverlay(
             title,
@@ -5862,7 +5814,8 @@ public final class StremioActivity extends Activity {
             String targetVideoId = (resumeVideoId != null && !resumeVideoId.isEmpty()) ? resumeVideoId : null;
             String targetEpisodeLabel = resumeEpisodeLabel;
             String targetNextVideoId = null;
-            String targetImdbId = metaId.startsWith("tt") ? metaId : "";
+            String targetImdbId = metaId.startsWith("tt") ? metaId
+                : preview != null ? preview.optString("imdb_id", "") : "";
             String[] localEpIds = null;
             String[] localEpLabels = null;
             boolean[] localEpUnaired = null;
@@ -5975,10 +5928,19 @@ public final class StremioActivity extends Activity {
                 return;
             }
 
+            final List<LoadedAddon> lookup = addonsForLookup();
+            if (targetImdbId.isEmpty() && !targetVideoId.startsWith("tt")) {
+                JSONObject meta = fetchBestMetaSyncForInstantPlay(metaId, type, gen);
+                if (meta != null) targetImdbId = meta.optString("imdb_id", "");
+                if (gen != instantPlayGeneration) return;
+            }
+            final String imdbVideo = imdbVideoId(targetImdbId, type, targetVideoId);
             List<LoadedAddon> streamAddons = new ArrayList<>();
-            for (LoadedAddon addon : addons) {
+            for (LoadedAddon addon : lookup) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
-                if (!StremioClient.supportsResource(addon.manifest, "stream", type, targetVideoId)) continue;
+                if (!StremioClient.supportsResource(addon.manifest, "stream", type, targetVideoId)
+                        && (imdbVideo == null
+                        || !StremioClient.supportsResource(addon.manifest, "stream", type, imdbVideo))) continue;
                 streamAddons.add(addon);
             }
             if (streamAddons.isEmpty()) {
@@ -5998,10 +5960,15 @@ public final class StremioActivity extends Activity {
                     instantPlayAddonPriority(b.name, prefAddons)
                 ));
             }
+            int top = Integer.MAX_VALUE;
+            for (LoadedAddon addon : streamAddons) {
+                top = Math.min(top, instantPlayAddonPriority(addon.name, prefAddons));
+            }
+            final int topPriority = top;
             int remainingTopAddons = 0;
-            if (!prefAddons.isEmpty()) {
+            if (!prefAddons.isEmpty() && topPriority != Integer.MAX_VALUE) {
                 for (LoadedAddon addon : streamAddons) {
-                    if (instantPlayAddonPriority(addon.name, prefAddons) == 0) remainingTopAddons++;
+                    if (instantPlayAddonPriority(addon.name, prefAddons) == topPriority) remainingTopAddons++;
                 }
             }
 
@@ -6020,9 +5987,20 @@ public final class StremioActivity extends Activity {
             for (LoadedAddon addon : streamAddons) {
                 final String aName = addon.name;
                 final String aUrl = addon.manifestUrl;
-                Future<AddonStreamResult> f = ecs.submit(() ->
-                    new AddonStreamResult(aName, client.fetchHttpStreams(aUrl, aName, type, fVideoId))
-                );
+                final String askId = StremioClient.supportsResource(addon.manifest, "stream", type, fVideoId)
+                    ? fVideoId : imdbVideo;
+                final boolean takesImdb = imdbVideo != null && !imdbVideo.equals(askId)
+                    && StremioClient.supportsResource(addon.manifest, "stream", type, imdbVideo);
+                Future<AddonStreamResult> f = ecs.submit(() -> {
+                    StremioClient.Result<StremioClient.StreamBatch> res =
+                        client.fetchHttpStreamsWithRetry(aUrl, aName, type, askId);
+                    if (takesImdb && res.data != null && res.data.httpStreams.isEmpty()) {
+                        StremioClient.Result<StremioClient.StreamBatch> again =
+                            client.fetchHttpStreams(aUrl, aName, type, imdbVideo);
+                        if (again.data != null && !again.data.httpStreams.isEmpty()) res = again;
+                    }
+                    return new AddonStreamResult(aName, res);
+                });
                 futures.add(f);
                 synchronized (activeInstantPlayFutures) {
                     activeInstantPlayFutures.add(f);
@@ -6032,26 +6010,33 @@ public final class StremioActivity extends Activity {
             List<StremioClient.StreamCandidate> matched = new ArrayList<>();
             int totalFound = 0;
             int addonErrorCount = 0;
-            long hardDeadline = System.currentTimeMillis() + 20_000L;
-            long graceDeadline = Long.MAX_VALUE;
+            // Slow scrapers need as long here as on the details page
+            long hardDeadline = System.currentTimeMillis() + 50_000L;
+            long firstMatchAt = 0L;
 
             for (int i = 0; i < futures.size(); i++) {
                 if (gen != instantPlayGeneration) break;
-                long now = System.currentTimeMillis();
-                long rem = Math.min(hardDeadline, graceDeadline) - now;
+                long waitUntil = hardDeadline;
+                if (firstMatchAt > 0L) {
+                    // Give the preferred addon a fair chance before settling for another one
+                    long grace = remainingTopAddons > 0 ? 12_000L
+                        : (prefAddons.isEmpty() && prefLangs.isEmpty() ? 1200L : 2500L);
+                    waitUntil = Math.min(hardDeadline, firstMatchAt + grace);
+                }
+                long rem = waitUntil - System.currentTimeMillis();
                 if (rem <= 0L) break;
                 try {
                     Future<AddonStreamResult> done = ecs.poll(Math.max(60L, rem), TimeUnit.MILLISECONDS);
                     if (done == null) break;
                     AddonStreamResult wrapped = done.get();
                     if (wrapped != null) {
-                        if (!prefAddons.isEmpty() && instantPlayAddonPriority(wrapped.addonName, prefAddons) == 0) {
+                        if (!prefAddons.isEmpty() && instantPlayAddonPriority(wrapped.addonName, prefAddons) == topPriority) {
                             remainingTopAddons = Math.max(0, remainingTopAddons - 1);
                         }
                         if (wrapped.result != null && wrapped.result.data != null) {
                             for (StremioClient.StreamCandidate sc : wrapped.result.data.httpStreams) {
                                 totalFound++;
-                                if (matchesInstantPlayRules(sc, allowedQuals, maxSizeGb, prefLangs, requireLang)) {
+                                if (rules.accepts(sc)) {
                                     matched.add(sc);
                                 }
                             }
@@ -6060,22 +6045,18 @@ public final class StremioActivity extends Activity {
                         }
                     }
                     if (!matched.isEmpty()) {
+                        if (firstMatchAt == 0L) firstMatchAt = System.currentTimeMillis();
                         boolean hasTopAddonMatch = false;
                         if (!prefAddons.isEmpty() && remainingTopAddons == 0) {
                             for (StremioClient.StreamCandidate sc : matched) {
-                                if (instantPlayAddonPriority(sc.addonName, prefAddons) == 0) {
+                                if (instantPlayAddonPriority(sc.addonName, prefAddons) == topPriority) {
                                     hasTopAddonMatch = true;
                                     break;
                                 }
                             }
                         }
-                        if (hasTopAddonMatch) {
-                            // All priority-#1 addons have replied and at least one matched — launch immediately
-                            break;
-                        }
-                        if (graceDeadline == Long.MAX_VALUE) {
-                            graceDeadline = System.currentTimeMillis() + (prefAddons.isEmpty() && prefLangs.isEmpty() ? 1200L : 2500L);
-                        }
+                        // The preferred addon has answered with a match: nothing better is coming
+                        if (hasTopAddonMatch) break;
                     }
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
@@ -6105,11 +6086,11 @@ public final class StremioActivity extends Activity {
                     synchronized (activeInstantPlayFutures) { activeInstantPlayFutures.remove(bgMetaFuture); }
                 }
                 String reason = totalFound > 0
-                    ? "No stream matched your Instant Play rules — opening Details."
+                    ? "No source passed your filters (" + rules.rejections() + "). Pick one below."
                     : (addonErrorCount > 0
                         ? "Stream lookup failed — opening Details."
                         : "No direct streams found — opening Details.");
-                fallbackToDetailsFromInstantPlay(gen, reason, metaId, type, fallbackName, fallbackPoster, preview);
+                fallbackToDetailsFromInstantPlay(gen, reason, metaId, type, fallbackName, fallbackPoster, preview, fVideoId);
                 return;
             }
 
@@ -6208,6 +6189,7 @@ public final class StremioActivity extends Activity {
                         intent.putExtra("episode_labels", fEpLabels);
                         intent.putExtra("episode_unaired", fEpUnaired);
                     }
+                    intent.putExtra("instant_play", true);
                     intent.putExtra("stream_addon", winner.addonName);
                     intent.putExtra("stream_quality", winner.quality);
                     startActivity(intent);
@@ -6229,7 +6211,7 @@ public final class StremioActivity extends Activity {
 
     private JSONObject fetchBestMetaSyncForInstantPlay(String metaId, String type, int gen) {
         List<LoadedAddon> metaAddons = new ArrayList<>();
-        for (LoadedAddon addon : addons) {
+        for (LoadedAddon addon : addonsForLookup()) {
             if (!addonStore.isEnabled(addon.manifestUrl)) continue;
             if (!StremioClient.supportsResource(addon.manifest, "meta", type, metaId)) continue;
             metaAddons.add(addon);
@@ -6816,6 +6798,9 @@ public final class StremioActivity extends Activity {
                 : (firstRegularUnwatchedIdx >= 0 ? firstRegularUnwatchedIdx
                 : (firstRegularIdx >= 0 ? firstRegularIdx
                 : (firstUnwatchedIdx >= 0 ? firstUnwatchedIdx : 0)));
+            for (int i = 0; st.preferredVideoId != null && i < st.sortedEpisodes.size(); i++) {
+                if (st.preferredVideoId.equals(st.sortedEpisodes.get(i).optString("id", ""))) pickIdx = i;
+            }
             JSONObject ep = st.sortedEpisodes.get(pickIdx);
             st.selectedSeason = ep.optInt("season", st.seasons.isEmpty() ? 1 : st.seasons.get(0));
             st.selectedVideoId = ep.optString("id", st.metaId);

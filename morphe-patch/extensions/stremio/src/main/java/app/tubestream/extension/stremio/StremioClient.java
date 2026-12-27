@@ -866,14 +866,20 @@ public final class StremioClient {
         return base + cleanPath + queryPart;
     }
 
+    // Site names such as "4KHDHub" must not count, so a stated resolution wins over a bare "4K"
+    private static final java.util.regex.Pattern WORD_4K =
+        java.util.regex.Pattern.compile("(?<![a-z0-9])(?:4k|uhd|2160)(?![a-z0-9])");
+
     private static String detectQuality(String label) {
-        String lower = label.toLowerCase();
-        if (lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd")) return "4K";
-        if (lower.contains("1080p") || lower.contains("fhd")) return "1080p";
+        String lower = label.toLowerCase(java.util.Locale.US);
+        if (lower.contains("2160p")) return "4K";
+        if (lower.contains("1080p")) return "1080p";
         if (lower.contains("720p")) return "720p";
         if (lower.contains("576p")) return "576p";
         if (lower.contains("480p")) return "480p";
         if (lower.contains("360p")) return "360p";
+        if (WORD_4K.matcher(lower).find()) return "4K";
+        if (lower.contains("fhd")) return "1080p";
         return "Auto";
     }
 
@@ -934,8 +940,14 @@ public final class StremioClient {
         }
     }
 
+    // "English subtitles" says nothing about the audio
+    private static final java.util.regex.Pattern SUBTITLE_MENTION = java.util.regex.Pattern.compile(
+        "(?i)(?<![a-z])(?:english|eng|hindi|bengali|bangla|arabic|french|spanish|multi)"
+            + "[\\s._-]*(?:soft|hard)?[\\s._-]*sub(?:s|bed|titles?)?(?![a-z])");
+
     public static String detectLanguages(String label) {
         if (label == null || label.isEmpty()) return "";
+        label = SUBTITLE_MENTION.matcher(label).replaceAll(" ");
         List<String> found = new ArrayList<>();
         for (int i = 0; i < STREAM_LANG_PATTERNS.length; i++) {
             if (COMPILED_LANG_PATTERNS[i].matcher(label).find()) {

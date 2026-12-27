@@ -2499,6 +2499,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 if (isFinishing() || isDestroyed() || player == null
                         || !id.equals(videoId) || !failedUrl.equals(streamUrl)) return;
                 result.removeIf(sc -> fallback.hasFailed(sc.url));
+                // An automatic switch after Instant Play must still respect its filters
+                if (getIntent().getBooleanExtra("instant_play", false)) {
+                    InstantPlayRules rules = new InstantPlayRules(LibraryStore.getInstance(this));
+                    result.removeIf(sc -> !rules.accepts(sc));
+                }
                 if (result.isEmpty()) {
                     showErrorOverlay(giveUpMessage);
                     return;
