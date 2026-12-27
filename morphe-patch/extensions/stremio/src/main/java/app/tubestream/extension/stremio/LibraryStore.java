@@ -103,7 +103,15 @@ public final class LibraryStore {
     private Set<String> cachedHiddenCatalogs;
     private List<DownloadRecord> cachedDownloads;
 
-    public LibraryStore(Context context) {
+    private static LibraryStore instance;
+
+    /** One shared copy, so the player and the main screen never hold different cached data. */
+    public static synchronized LibraryStore getInstance(Context context) {
+        if (instance == null) instance = new LibraryStore(context.getApplicationContext());
+        return instance;
+    }
+
+    private LibraryStore(Context context) {
         this.prefs = context.getApplicationContext()
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         prefs.edit().remove("collections_json").apply(); // dropped "My Collections" feature
@@ -442,8 +450,8 @@ public final class LibraryStore {
     // ---- Layout & playback preferences (synced with web preview Settings) ----
     public synchronized int getShelfRows() { return Math.max(1, Math.min(4, prefs.getInt("pref_shelf_rows", 1))); }
     public synchronized void setShelfRows(int n) { prefs.edit().putInt("pref_shelf_rows", Math.max(1, Math.min(4, n))).apply(); }
-    public synchronized boolean getAutoRotateHero() { return prefs.getBoolean("pref_auto_rotate_hero", true); }
-    public synchronized void setAutoRotateHero(boolean v) { prefs.edit().putBoolean("pref_auto_rotate_hero", v).apply(); }
+    public synchronized boolean getAutoRotateHero() { return prefs.getBoolean("pref_hero_rotate", true); }
+    public synchronized void setAutoRotateHero(boolean v) { prefs.edit().putBoolean("pref_hero_rotate", v).apply(); }
     public synchronized boolean getHideWatched() { return prefs.getBoolean("pref_hide_watched", false); }
     public synchronized void setHideWatched(boolean v) { prefs.edit().putBoolean("pref_hide_watched", v).apply(); }
     /** How collection folders open: "auto" (follow the collection), "tabs" or "rows". */
@@ -735,7 +743,7 @@ public final class LibraryStore {
         cachedHiddenCatalogs = new HashSet<>();
         prefs.edit()
             .remove("pref_theme_mode").remove("pref_folder_view")
-            .remove("pref_shelf_rows").remove("pref_auto_rotate_hero")
+            .remove("pref_shelf_rows").remove("pref_auto_rotate_hero").remove("pref_hero_rotate")
             .remove("pref_hide_watched").remove("pref_compact_posters")
             .remove("pref_show_poster_titles").remove("pref_show_poster_year")
             .remove("pref_stream_sort").remove("pref_library_sort")

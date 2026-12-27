@@ -341,7 +341,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         applyImmersiveMode();
 
-        libraryStore = new LibraryStore(this);
+        libraryStore = LibraryStore.getInstance(this);
         addonStore = AddonStore.getInstance(this);
         client = new StremioClient(this);
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);

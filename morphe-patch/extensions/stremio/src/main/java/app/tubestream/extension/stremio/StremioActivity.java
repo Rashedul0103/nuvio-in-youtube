@@ -201,7 +201,7 @@ public final class StremioActivity extends Activity {
     private int heroCardHeight;
     private LinearLayout homeBannerSlot;
 
-    private static final long HERO_INTERVAL_MS = 6000L;
+    private static final long HERO_INTERVAL_MS = 3000L;
     // +1 / -1 while the next hero card should slide in from that side
     private int heroSlideDir;
     private boolean heroTouched;
@@ -212,7 +212,8 @@ public final class StremioActivity extends Activity {
         public void run() {
             if (!heroTouched && "home".equals(activeTab) && activeDetails == null && activeAddonCollection == null
                     && heroSlot != null && heroSlot.isAttachedToWindow()
-                    && heroItems.size() > 1 && libraryStore.getAutoRotateHero()) {
+                    && heroItems.size() > 1 && libraryStore.getAutoRotateHero()
+                    && (mainScroll == null || mainScroll.getScrollY() < heroCardHeight)) {
                 showHero(heroIndex + 1, 1);
             }
             restartHeroTimer();
@@ -286,6 +287,8 @@ public final class StremioActivity extends Activity {
     }
 
     private static final String CONTINUE_ROW = "cw";
+    // Home's Continue watching section, redrawn on its own after playback
+    private LinearLayout continueSlot;
 
     private static final class HomeRow {
         final String key;
@@ -327,7 +330,7 @@ public final class StremioActivity extends Activity {
         super.onCreate(savedInstanceState);
         try {
             addonStore = AddonStore.getInstance(this);
-            libraryStore = new LibraryStore(this);
+            libraryStore = LibraryStore.getInstance(this);
             client = new StremioClient(this);
             density = getResources().getDisplayMetrics().density;
             String themeMode = libraryStore.getThemeMode();
@@ -553,6 +556,9 @@ public final class StremioActivity extends Activity {
                 refreshDetailsActionRow(activeDetails);
             } else if ("library".equals(activeTab) || ("home".equals(activeTab) && libraryStore.getHideWatched())) {
                 renderActiveTab();
+            } else if ("home".equals(activeTab) && continueSlot != null && continueSlot.isAttachedToWindow()) {
+                continueSlot.removeAllViews();
+                renderContinueWatching(continueSlot, libraryStore.getContinueWatching());
             }
             heroTouched = false;
             restartHeroTimer();
@@ -1427,6 +1433,7 @@ public final class StremioActivity extends Activity {
         sectionSlot.setOrientation(LinearLayout.VERTICAL);
         homeCatalogsSlot.addView(sectionSlot);
         if (CONTINUE_ROW.equals(row.key)) {
+            continueSlot = sectionSlot;
             renderContinueWatching(sectionSlot, libraryStore.getContinueWatching());
         } else if (row.group != null) {
             sectionSlot.addView(sectionHeader(row.title));
@@ -1837,6 +1844,8 @@ public final class StremioActivity extends Activity {
         card.setOnClickListener(v -> openCardTarget(id, type, title, poster, item, false, null, null));
         attachHeroSwipe(card);
         heroSlot.addView(card);
+        // Every new card gets a full interval, and the timer never depends on onResume alone
+        restartHeroTimer();
         if (heroSlot.getParent() == bodyContainer) setHomeFullBleed(true);
 
         if (heroSlideDir != 0) {
@@ -7023,6 +7032,7 @@ public final class StremioActivity extends Activity {
         PosterLoader.load(img, poster, fillWidth ? gridColW : dp(compact ? 96 : 112), dp(posterRadiusDp));
 
         if (progressPct > 0) {
+            frame.setClipToOutline(true);
             View track = new View(this);
             track.setBackgroundColor(Color.argb(64, 255, 255, 255));
             frame.addView(track, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.BOTTOM));
