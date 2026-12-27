@@ -118,5 +118,11 @@ export function buildAndroidExtensionSources(
         ? buildHostReusePlayerSource(pkg)
         : standaloneMedia3PlayerSource,
     },
+    {
+      relativePath: `extensions/stremio/src/main/java/${pkgPath}/extension/stremio/TubeStreamShortcutActivity.java`,
+      language: 'java',
+      summary: 'Invisible launcher shortcut trampoline that opens TubeStream Home directly from YouTube’s long-press icon menu without disturbing YouTube playback.',
+      content: applyPackage(ANDROID_SOURCES_SNAPSHOT['TubeStreamShortcutActivity.java'], pkg),
+    },
   ];
 }

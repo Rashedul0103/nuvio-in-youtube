@@ -4,9 +4,18 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
@@ -54,6 +63,9 @@ public final class StremioExtension {
     private static final String KEY_HOST_BG = "youtube_background_color";
     private static final int MENU_ID_STREMIO = 0x5354524D; // "STRM"
     private static final long OPEN_DEBOUNCE_MS = 700L;
+    private static final String SHORTCUT_ID_HOME = "tubestream_home";
+    private static final String SHORTCUT_ACTION_OPEN_HOME = "app.tubestream.action.OPEN_HOME";
+    private static volatile boolean shortcutRegistered = false;
 
     private static final Set<ViewGroup> WATCHED_TOOLBARS =
         Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -96,6 +108,7 @@ public final class StremioExtension {
             lastHostContext = new WeakReference<>(activity.getApplicationContext());
             installLogoTouchInterceptor(activity);
             syncHostTheme(activity);
+            registerLauncherShortcut(activity);
             AddonStore.getInstance(activity).ensureInitializedAsync();
 
             View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
@@ -849,6 +862,71 @@ public final class StremioExtension {
                 ).show();
             } catch (Throwable ignored) {}
         }
+    }
+
+    /**
+     * Registers a single dynamic "TubeStream" shortcut alongside YouTube's static
+     * long-press icon shortcuts using a programmatic adaptive icon (zero APK image bloat).
+     */
+    private static void registerLauncherShortcut(Context context) {
+        if (shortcutRegistered || context == null || Build.VERSION.SDK_INT < 25) return;
+        try {
+            Context appCtx = context.getApplicationContext();
+            ShortcutManager sm = appCtx.getSystemService(ShortcutManager.class);
+            if (sm == null) return;
+            int maxCount = sm.getMaxShortcutCountPerActivity();
+            if (maxCount <= 0) {
+                shortcutRegistered = true;
+                return;
+            }
+
+            Intent shortcutIntent = new Intent(appCtx, TubeStreamShortcutActivity.class);
+            shortcutIntent.setAction(SHORTCUT_ACTION_OPEN_HOME);
+
+            Icon icon = buildShortcutIcon();
+            ShortcutInfo info = new ShortcutInfo.Builder(appCtx, SHORTCUT_ID_HOME)
+                .setShortLabel("TubeStream")
+                .setLongLabel("Open TubeStream")
+                .setRank(0)
+                .setIcon(icon)
+                .setIntent(shortcutIntent)
+                .build();
+
+            sm.addDynamicShortcuts(Collections.singletonList(info));
+            shortcutRegistered = true;
+        } catch (Throwable t) {
+            shortcutRegistered = true;
+            Log.d(TAG, "registerLauncherShortcut error: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static Icon buildShortcutIcon() {
+        int size = 108;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // Solid deep charcoal full-bleed background so every launcher mask crops cleanly
+        paint.setColor(Color.parseColor("#121216"));
+        canvas.drawRect(0f, 0f, size, size, paint);
+
+        // Rounded TubeStream accent badge inside the 72x72 adaptive safe zone (18..90)
+        paint.setColor(Color.parseColor("#FF0033"));
+        canvas.drawRoundRect(new RectF(26f, 26f, 82f, 82f), 16f, 16f, paint);
+
+        // Optically centered crisp white play triangle
+        Path play = new Path();
+        play.moveTo(47f, 40f);
+        play.lineTo(68f, 54f);
+        play.lineTo(47f, 68f);
+        play.close();
+        paint.setColor(Color.WHITE);
+        canvas.drawPath(play, paint);
+
+        if (Build.VERSION.SDK_INT >= 26) {
+            return Icon.createWithAdaptiveBitmap(bmp);
+        }
+        return Icon.createWithBitmap(bmp);
     }
 
     /**

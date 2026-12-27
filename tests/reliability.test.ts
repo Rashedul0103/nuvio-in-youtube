@@ -524,5 +524,38 @@ test('all user-facing settings are exposed on Android and Web', () => {
   assert.match(preview, /onAspectModeChange=/);
 });
 
+test('dynamic TubeStream long-press shortcut uses a safe trampoline and adaptive icon', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const byName = (name: string) => {
+    const found = files.find((f) => f.path.endsWith(`/${name}`));
+    assert.ok(found, `${name} should exist`);
+    return found.content;
+  };
 
+  const ext = byName('StremioExtension.java');
+  assert.match(ext, /SHORTCUT_ID_HOME = "tubestream_home"/);
+  assert.match(ext, /registerLauncherShortcut\(activity\)/);
+  assert.match(ext, /addDynamicShortcuts\(/);
+  assert.match(ext, /Icon\.createWithAdaptiveBitmap\(/);
+  assert.match(ext, /TubeStreamShortcutActivity\.class/);
 
+  const trampoline = byName('TubeStreamShortcutActivity.java');
+  assert.match(trampoline, /new Intent\(this, StremioActivity\.class\)/);
+  assert.match(trampoline, /StremioExtension\.isDarkMode\(this\)/);
+  assert.match(trampoline, /finish\(\);/);
+  assert.doesNotMatch(trampoline, /getIntent\(\)/);
+
+  const patchKt = readFileSync(
+    join(process.cwd(), 'morphe-patch/patches/src/main/kotlin/app/tubestream/youtube/stremio/StremioPatch.kt'),
+    'utf8'
+  );
+  assert.match(patchKt, /TubeStreamShortcutActivity/);
+  assert.match(patchKt, /exported = true/);
+  assert.match(patchKt, /excludeFromRecents = true/);
+  assert.match(patchKt, /noHistory = true/);
+  assert.match(patchKt, /Theme\.Translucent\.NoTitleBar/);
+
+  const genPatch = byName('StremioPatch.kt');
+  assert.match(genPatch, /TubeStreamShortcutActivity/);
+  assert.match(genPatch, /exported = true/);
+});
