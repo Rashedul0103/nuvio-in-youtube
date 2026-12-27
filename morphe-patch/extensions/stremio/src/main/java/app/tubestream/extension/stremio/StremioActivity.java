@@ -201,7 +201,7 @@ public final class StremioActivity extends Activity {
     private int heroCardHeight;
     private LinearLayout homeBannerSlot;
 
-    private static final long HERO_INTERVAL_MS = 6500L;
+    private static final long HERO_INTERVAL_MS = 6000L;
     // +1 / -1 while the next hero card should slide in from that side
     private int heroSlideDir;
     private boolean heroTouched;
