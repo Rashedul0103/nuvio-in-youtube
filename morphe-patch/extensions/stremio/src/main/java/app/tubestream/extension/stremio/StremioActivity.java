@@ -1983,6 +1983,10 @@ public final class StremioActivity extends Activity {
 
         card.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH));
         card.setOnClickListener(v -> openCardTarget(id, type, title, poster, item, false, null, null));
+        card.setOnLongClickListener(v -> {
+            openDetailsDialog(id, type, title, poster, item);
+            return true;
+        });
         attachHeroSwipe(card);
         heroSlot.addView(card);
         // Every new card gets a full interval, and the timer never depends on onResume alone
@@ -7697,6 +7701,11 @@ public final class StremioActivity extends Activity {
             });
         } else {
             card.setOnClickListener(v -> openCardTarget(id, type, name, poster, m, fromContinueWatching, resumeVideoId, resumeEpisodeLabel));
+            // Long press always opens the details page, even when a tap plays instantly
+            card.setOnLongClickListener(v -> {
+                openDetailsDialog(id, type, name, poster, m);
+                return true;
+            });
         }
         return card;
     }

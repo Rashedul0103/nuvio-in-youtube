@@ -454,8 +454,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         // Subtle buffering spinner shown during STATE_BUFFERING
         bufferingSpinner = new ProgressBar(this);
         bufferingSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+        bufferingSpinner.setBackground(pillBg(Color.argb(165, 0, 0, 0), 38));
+        bufferingSpinner.setPadding(dp(9), dp(9), dp(9), dp(9));
+        bufferingSpinner.setContentDescription("Loading");
         bufferingSpinner.setVisibility(View.GONE);
-        root.addView(bufferingSpinner, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        root.addView(bufferingSpinner, new FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER));
 
         // Transient HUD for brightness / volume / seek swipes & double-tap seeks
         gestureHud = new TextView(this);
@@ -737,12 +740,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (bufferingSpinner != null) {
-                    boolean buffering = state == Player.STATE_BUFFERING;
-                    int nextVis = buffering ? View.VISIBLE : View.GONE;
-                    if (bufferingSpinner.getVisibility() != nextVis) bufferingSpinner.setVisibility(nextVis);
-                    if (centerPlaySlot != null) centerPlaySlot.setAlpha(buffering ? 0.25f : 1f);
-                }
+                setBuffering(state == Player.STATE_BUFFERING);
                 updatePlayPauseButton();
                 updateProgressUi();
                 updatePipParams();
@@ -760,6 +758,9 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 }
             }
         });
+
+        // Loading began before the listener was attached, so show the ring for it now
+        setBuffering(player.getPlaybackState() == Player.STATE_BUFFERING);
 
         GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
@@ -930,9 +931,14 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    /** The ring takes the play button's place; the button stays tappable underneath. */
+    private void setBuffering(boolean buffering) {
+        if (bufferingSpinner != null) bufferingSpinner.setVisibility(buffering ? View.VISIBLE : View.GONE);
+        if (centerPlaySlot != null) centerPlaySlot.setAlpha(buffering ? 0f : 1f);
+    }
+
     private void hideBuffering() {
-        if (bufferingSpinner != null) bufferingSpinner.setVisibility(View.GONE);
-        if (centerPlaySlot != null) centerPlaySlot.setAlpha(1f);
+        setBuffering(false);
     }
 
     private void buildSideDrawer(FrameLayout root) {
