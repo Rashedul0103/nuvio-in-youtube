@@ -137,7 +137,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     private String forcedMime;
     private String forcedMimeUrl;
     private String cappedUrl;
-    private static final String BROWSER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) "
+    static final String BROWSER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) "
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
     private LibraryStore libraryStore;
     private AddonStore addonStore;
@@ -2363,7 +2363,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         safeExec(() -> {
             List<StremioClient.StreamCandidate> candidates;
             try {
-                candidates = fetchStreams("series", targetId);
+                candidates = fetchStreams("series", targetId, targetLabel);
             } catch (Throwable t) {
                 candidates = Collections.emptyList();
             }
@@ -2411,11 +2411,22 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         });
     }
 
-    /** Blocking: call only from the executor. */
-    private List<StremioClient.StreamCandidate> fetchStreams(String type, String id) {
+    /** Blocking: call only from the executor. Waits a short while for stragglers once it can play. */
+    private List<StremioClient.StreamCandidate> fetchStreams(String type, String id, String label) {
+        return fetchStreams(type, id, label, 15_000L, null);
+    }
+
+    private interface SourceListener {
+        void onSources(List<StremioClient.StreamCandidate> streams, List<StremioClient.StreamCandidate> web);
+    }
+
+    private List<StremioClient.StreamCandidate> fetchStreams(
+            String type, String id, String label, long graceMs, SourceListener listener) {
         List<StremioClient.StreamCandidate> out = new ArrayList<>();
+        List<StremioClient.StreamCandidate> web = new ArrayList<>();
+        final String imdbVideo = StremioClient.imdbVideoId(imdbId, type, id, label);
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newCachedThreadPool();
-        java.util.concurrent.CompletionService<List<StremioClient.StreamCandidate>> done =
+        java.util.concurrent.CompletionService<StremioClient.StreamBatch> done =
             new java.util.concurrent.ExecutorCompletionService<>(pool);
         int asked = 0;
         try {
@@ -2423,28 +2434,41 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                 if (!addonStore.isEnabled(url)) continue;
                 asked++;
                 done.submit(() -> {
+                    StremioClient.StreamBatch none = new StremioClient.StreamBatch();
                     StremioClient.Result<JSONObject> mRes = client.fetchManifest(url);
-                    if (mRes.data == null || !StremioClient.supportsResource(mRes.data, "stream", type, id)) {
-                        return Collections.<StremioClient.StreamCandidate>emptyList();
-                    }
+                    if (mRes.data == null) return none;
+                    boolean takesId = StremioClient.supportsResource(mRes.data, "stream", type, id);
+                    boolean takesImdb = imdbVideo != null
+                        && StremioClient.supportsResource(mRes.data, "stream", type, imdbVideo);
+                    if (!takesId && !takesImdb) return none;
+                    String name = mRes.data.optString("name", "Addon");
                     StremioClient.Result<StremioClient.StreamBatch> res =
-                        client.fetchHttpStreamsWithRetry(url, mRes.data.optString("name", "Addon"), type, id);
-                    return res.data != null ? res.data.httpStreams
-                        : Collections.<StremioClient.StreamCandidate>emptyList();
+                        client.fetchHttpStreamsWithRetry(url, name, type, takesId ? id : imdbVideo);
+                    if (takesId && takesImdb && res.data != null && res.data.httpStreams.isEmpty()) {
+                        StremioClient.Result<StremioClient.StreamBatch> again =
+                            client.fetchHttpStreams(url, name, type, imdbVideo);
+                        if (again.data != null && !again.data.httpStreams.isEmpty()) res = again;
+                    }
+                    return res.data != null ? res.data : none;
                 });
             }
-            // Once something has arrived, the remaining addons get a few seconds more
-            long deadline = System.currentTimeMillis() + 60_000L;
+            long deadline = System.currentTimeMillis() + 75_000L;
             boolean shortened = false;
             for (int i = 0; i < asked; i++) {
-                java.util.concurrent.Future<List<StremioClient.StreamCandidate>> f = done.poll(
+                java.util.concurrent.Future<StremioClient.StreamBatch> f = done.poll(
                     Math.max(0L, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
                 if (f == null) break;
                 try {
-                    out.addAll(f.get());
-                    if (!shortened && !out.isEmpty()) {
+                    StremioClient.StreamBatch batch = f.get();
+                    out.addAll(batch.httpStreams);
+                    web.addAll(batch.externalStreams);
+                    if (!shortened && graceMs > 0L && !out.isEmpty()) {
                         shortened = true;
-                        deadline = Math.min(deadline, System.currentTimeMillis() + 6_000L);
+                        deadline = Math.min(deadline, System.currentTimeMillis() + graceMs);
+                    }
+                    if (listener != null && !(batch.httpStreams.isEmpty() && batch.externalStreams.isEmpty())) {
+                        out.sort((a, b) -> qualityRank(b.quality) - qualityRank(a.quality));
+                        listener.onSources(new ArrayList<>(out), new ArrayList<>(web));
                     }
                 } catch (java.util.concurrent.ExecutionException ignored) {
                     // one broken addon must not hide the others
@@ -2489,7 +2513,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         safeExec(() -> {
             List<StremioClient.StreamCandidate> found;
             try {
-                found = fetchStreams(type, id);
+                found = fetchStreams(type, id, episodeLabel);
             } catch (Throwable t) {
                 found = Collections.emptyList();
             }
@@ -2534,39 +2558,50 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         sheetLoading = true;
         final String id = videoId;
         final String type = mediaType != null ? mediaType : "movie";
+        final String label = episodeLabel;
+        final boolean[] shown = {false};
         showHud("Finding sources...");
         safeExec(() -> {
-            List<StremioClient.StreamCandidate> streams;
             try {
-                streams = fetchStreams(type, id);
-            } catch (Throwable t) {
-                streams = Collections.emptyList();
-            }
-            final List<StremioClient.StreamCandidate> result = streams;
+                // No grace limit here: the list simply grows while slower addons answer
+                fetchStreams(type, id, label, 0L, (streams, web) -> main.post(() -> {
+                    if (isFinishing() || isDestroyed() || player == null || !id.equals(videoId)) return;
+                    // Once the user has closed the list or opened another menu, leave the screen alone
+                    if (shown[0] && !(drawerScrim != null && drawerScrim.getVisibility() == View.VISIBLE
+                            && "Sources".contentEquals(drawerTitle.getText()))) return;
+                    shown[0] = true;
+                    showSourceMenu(streams, web);
+                }));
+            } catch (Throwable ignored) {}
             main.post(() -> {
                 sheetLoading = false;
-                if (isFinishing() || isDestroyed() || player == null || !id.equals(videoId)) return;
-                if (result.isEmpty()) {
-                    Toast.makeText(this, "No other HTTP streams found.", Toast.LENGTH_SHORT).show();
-                    return;
+                if (!shown[0] && !isFinishing() && !isDestroyed() && id.equals(videoId)) {
+                    Toast.makeText(this, "No other streams found.", Toast.LENGTH_SHORT).show();
                 }
-                List<Choice> menu = new ArrayList<>();
-                for (StremioClient.StreamCandidate sc : result) {
-                    String size = sc.formattedSize();
-                    String heading = sc.quality + " · " + sc.addonName + (size.isEmpty() ? "" : " · " + size);
-                    menu.add(new Choice(heading, sc.title, null, sc.url.equals(streamUrl), true, () -> {
-                        if (player == null) return;
-                        long pos = Math.max(0L, player.getCurrentPosition());
-                        String sub = currentSubUrl;
-                        fallback.reset();
-                        useStream(sc);
-                        rebuildOverlayBar();
-                        loadMediaItem(streamUrl, sub, pos);
-                    }));
-                }
-                openDrawer("Sources", menu);
             });
         });
+    }
+
+    private void showSourceMenu(List<StremioClient.StreamCandidate> streams, List<StremioClient.StreamCandidate> web) {
+        List<Choice> menu = new ArrayList<>();
+        for (StremioClient.StreamCandidate sc : streams) {
+            String size = sc.formattedSize();
+            String heading = sc.quality + " · " + sc.addonName + (size.isEmpty() ? "" : " · " + size);
+            menu.add(new Choice(heading, sc.title, null, sc.url.equals(streamUrl), true, () -> {
+                if (player == null) return;
+                long pos = Math.max(0L, player.getCurrentPosition());
+                String sub = currentSubUrl;
+                fallback.reset();
+                useStream(sc);
+                rebuildOverlayBar();
+                loadMediaItem(streamUrl, sub, pos);
+            }));
+        }
+        for (StremioClient.StreamCandidate sc : web) {
+            menu.add(new Choice(sc.addonName + " · Web link", sc.title, "↗", false, true,
+                () -> ExternalLinks.open(this, sc.url)));
+        }
+        openDrawer("Sources", menu);
     }
 
     private void openSubtitleMenu() {

@@ -5531,6 +5531,7 @@ public final class StremioActivity extends Activity {
         Button watchMarkBtn;
         TextView sourcesEpTag;
         TextView sourcesStatusTv;
+        final List<StremioClient.StreamCandidate> externals = new ArrayList<>();
         String preferredVideoId; // episode to select once the list arrives
         final java.util.Map<String, String> addonReport = new java.util.LinkedHashMap<>();
         HorizontalScrollView filterChipScroll;
@@ -5956,7 +5957,7 @@ public final class StremioActivity extends Activity {
                 if (meta != null) targetImdbId = meta.optString("imdb_id", "");
                 if (gen != instantPlayGeneration) return;
             }
-            final String imdbVideo = imdbVideoId(targetImdbId, type, targetVideoId);
+            final String imdbVideo = StremioClient.imdbVideoId(targetImdbId, type, targetVideoId, targetEpisodeLabel);
             List<LoadedAddon> streamAddons = new ArrayList<>();
             for (LoadedAddon addon : lookup) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
@@ -6306,6 +6307,8 @@ public final class StremioActivity extends Activity {
                 }
             }
         }
+        if (metaId.startsWith("tt")) st.imdbId = metaId;
+        else if (preview != null) st.imdbId = preview.optString("imdb_id", "");
         activeDetails = st;
         renderActiveTab();
 
@@ -6553,6 +6556,14 @@ public final class StremioActivity extends Activity {
      */
     private List<LoadedAddon> addonsForLookup() {
         List<LoadedAddon> out = new ArrayList<>(addons);
+        // Addons still loading at this moment must not be left out
+        Set<String> known = new HashSet<>();
+        for (LoadedAddon addon : out) known.add(addon.manifestUrl);
+        for (String url : addonStore.getManifestUrls()) {
+            if (known.contains(url) || !addonStore.isEnabled(url)) continue;
+            JSONObject manifest = client.fetchManifest(url).data;
+            if (manifest != null) out.add(new LoadedAddon(url, manifest));
+        }
         List<LoadedAddon> offline = new ArrayList<>();
         List<Future<StremioClient.Result<JSONObject>>> pending = new ArrayList<>();
         for (LoadedAddon old : out) {
@@ -6577,14 +6588,6 @@ public final class StremioActivity extends Activity {
             });
         }
         return out;
-    }
-
-    /** The same title or episode under its IMDb id, for addons that don't accept the catalog's id. */
-    private static String imdbVideoId(String imdbId, String type, String videoId) {
-        if (imdbId == null || !imdbId.startsWith("tt") || videoId.startsWith("tt")) return null;
-        if (!"series".equals(type)) return imdbId;
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile(":(\\d+):(\\d+)$").matcher(videoId);
-        return m.find() ? imdbId + ":" + m.group(1) + ":" + m.group(2) : null;
     }
 
     private void startDetailsMetaLoad(DetailsPageState st, int gen) {
@@ -6674,7 +6677,8 @@ public final class StremioActivity extends Activity {
                 if (gen != detailsGeneration || activeDetails != st || isFinishing() || isDestroyed()) return;
                 st.metaLoading = false;
                 if (finalMeta != null) {
-                    st.imdbId = finalMeta.optString("imdb_id", "");
+                    String metaImdbId = finalMeta.optString("imdb_id", finalMeta.optString("imdbId", ""));
+                    if (!metaImdbId.isEmpty()) st.imdbId = metaImdbId;
                     String newTitle = finalMeta.optString("name", "");
                     if (!newTitle.isEmpty()) st.title = newTitle;
                     String newPoster = finalMeta.optString("poster", "");
@@ -6849,11 +6853,12 @@ public final class StremioActivity extends Activity {
         st.streams.clear();
         st.streamErrors.clear();
         st.addonReport.clear();
+        st.externals.clear();
         renderDetailsSources(st);
 
         safeStreamExec(() -> {
             List<LoadedAddon> streamAddons = new ArrayList<>();
-            final String imdbVideo = imdbVideoId(st.imdbId, st.type, videoId);
+            final String imdbVideo = StremioClient.imdbVideoId(st.imdbId, st.type, videoId, st.selectedEpisodeLabel);
             for (LoadedAddon addon : addonsForLookup()) {
                 if (!addonStore.isEnabled(addon.manifestUrl)) continue;
                 if (!StremioClient.supportsResource(addon.manifest, "stream", st.type, videoId)
@@ -6921,7 +6926,7 @@ public final class StremioActivity extends Activity {
             int skippedExternalTotal = 0;
             int doneCount = 0;
             boolean hitDeadline = false;
-            long deadline = System.currentTimeMillis() + 60000L;
+            long deadline = System.currentTimeMillis() + 75000L;
 
             while (doneCount < futures.size()) {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen) break;
@@ -6941,8 +6946,10 @@ public final class StremioActivity extends Activity {
                     StremioClient.Result<StremioClient.StreamBatch> res = wrapped != null ? wrapped.result : null;
                     if (res != null) {
                         final String outcome = res.error != null ? res.error
-                            : res.data == null || res.data.httpStreams.isEmpty() ? "no direct streams"
-                            : String.valueOf(res.data.httpStreams.size());
+                            : res.data == null || (res.data.httpStreams.isEmpty() && res.data.externalStreams.isEmpty())
+                                ? "no direct streams"
+                            : res.data.externalStreams.isEmpty() ? String.valueOf(res.data.httpStreams.size())
+                            : res.data.httpStreams.size() + " + " + res.data.externalStreams.size() + " web";
                         main.post(() -> {
                             if (gen != detailsGeneration || streamGen != st.streamRequestGen) return;
                             st.addonReport.put(addonName, outcome);
@@ -6951,11 +6958,18 @@ public final class StremioActivity extends Activity {
                     if (res != null && res.error != null) {
                         errs.add(addonName + ": " + res.error);
                     } else if (res != null && res.data != null) {
+                        final List<StremioClient.StreamCandidate> web = res.data.externalStreams;
+                        if (!web.isEmpty()) main.post(() -> {
+                            if (gen != detailsGeneration || streamGen != st.streamRequestGen) return;
+                            st.externals.addAll(web);
+                        });
                         skippedTotal += res.data.skippedNonHttp;
                         skippedTorrentsTotal += res.data.skippedTorrents;
                         skippedExternalTotal += res.data.skippedExternal;
                         for (StremioClient.StreamCandidate sc : res.data.httpStreams) {
-                            if (sc != null && sc.url != null && seenUrls.add(sc.url)) {
+                            // Merge only true repeats: same addon, link, headers, name and size
+                            if (sc != null && sc.url != null && seenUrls.add(sc.addonName + '\n' + sc.url + '\n'
+                                    + sc.proxyHeadersJson + '\n' + sc.title + '\n' + sc.sizeBytes)) {
                                 collected.add(sc);
                             }
                         }
@@ -7066,6 +7080,8 @@ public final class StremioActivity extends Activity {
                     + (!skippedNote.isEmpty() ? " · " + skippedNote : "");
             } else if ("series".equals(st.type) && st.metaLoading) {
                 status = "Loading episodes…";
+            } else if (!st.externals.isEmpty()) {
+                status = st.externals.size() + (st.externals.size() == 1 ? " web link" : " web links");
             } else {
                 status = "0 sources";
             }
@@ -7125,7 +7141,7 @@ public final class StremioActivity extends Activity {
 
         // Source cards list
         st.sourcesListWrap.removeAllViews();
-        if (st.streams.isEmpty()) {
+        if (st.streams.isEmpty() && st.externals.isEmpty()) {
             LinearLayout emptyBox = new LinearLayout(this);
             emptyBox.setOrientation(LinearLayout.VERTICAL);
             emptyBox.setBackground(roundedBg(surfaceColor, 12, dividerColor, 1));
@@ -7183,6 +7199,17 @@ public final class StremioActivity extends Activity {
             if (!"All".equals(flt) && !flt.equals(sc.quality) && !flt.equals(sc.addonName)) continue;
             shown++;
             st.sourcesListWrap.addView(buildNuvioStreamCard(st, sc));
+        }
+        for (StremioClient.StreamCandidate sc : st.externals) {
+            String flt = st.activeStreamFilter;
+            if (!"All".equals(flt) && !flt.equals(sc.quality) && !flt.equals(sc.addonName)) continue;
+            shown++;
+            TextView web = label("↗ " + sc.addonName + " · " + sc.title + "\nOpens in browser", 12, false, textPrimary);
+            web.setPadding(dp(4), dp(11), dp(4), dp(11));
+            HostUiBridge.applyBoundedRipple(web);
+            web.setOnClickListener(v -> ExternalLinks.open(this, sc.url));
+            st.sourcesListWrap.addView(web);
+            st.sourcesListWrap.addView(divider());
         }
         if (shown == 0) {
             TextView noMatch = label("No streams match this filter.", 12, false, textSecondary);

@@ -31,7 +31,7 @@ public final class StremioClient {
     private static final int CONNECT_TIMEOUT_MS = 3500;
     private static final int READ_TIMEOUT_MS = 6000;
     private static final int STREAM_CONNECT_TIMEOUT_MS = 5000;
-    private static final int STREAM_READ_TIMEOUT_MS = 45000; // scrapers are slow on a cold episode
+    private static final int STREAM_READ_TIMEOUT_MS = 60000; // scrapers are slow on a cold episode
     private static final long TTL_MANIFEST_MS = 60L * 60L * 1000L;
     private static final long TTL_CATALOG_MS = 15L * 60L * 1000L;
     private static final long TTL_META_MS = 60L * 60L * 1000L;
@@ -159,6 +159,8 @@ public final class StremioClient {
 
     public static final class StreamBatch {
         public final List<StreamCandidate> httpStreams = new ArrayList<>();
+        /** Web pages the addon links to; they open in a browser, not in the player. */
+        public final List<StreamCandidate> externalStreams = new ArrayList<>();
         public int skippedNonHttp = 0;
         public int skippedTorrents = 0;
         public int skippedExternal = 0;
@@ -440,6 +442,7 @@ public final class StremioClient {
 
     // Debrid links expire, so a source list is only reused for a few minutes
     private static final long TTL_STREAMS_MS = 5L * 60L * 1000L;
+    private static final long TTL_SHORT_LIST_MS = 30L * 1000L;
     private static final LruCache<String, StreamEntry> STREAM_CACHE = new LruCache<>(24);
 
     private static final class StreamEntry {
@@ -456,10 +459,13 @@ public final class StremioClient {
     public Result<StreamBatch> fetchHttpStreams(String baseUrl, String addonName, String type, String videoId) {
         try {
             String encodedType = encodeSegment(type);
-            String encodedId = encodeSegment(videoId);
+            // A colon is legal in a path, and some addons do not decode "%3A" in episode ids
+            String encodedId = encodeSegment(videoId).replace("%3A", ":");
             String url_ = buildResourceUrl(baseUrl, String.format("/stream/%s/%s.json", encodedType, encodedId));
             StreamEntry saved = STREAM_CACHE.get(url_);
-            if (saved != null && System.currentTimeMillis() - saved.storedAtMs < TTL_STREAMS_MS) {
+            // A short list is often a scraper's first, partial answer, so it is not kept for long
+            if (saved != null && System.currentTimeMillis() - saved.storedAtMs
+                    < (saved.batch.httpStreams.size() < 5 ? TTL_SHORT_LIST_MS : TTL_STREAMS_MS)) {
                 return Result.ok(saved.batch);
             }
             Result<JSONObject> res = getJson(
@@ -467,6 +473,11 @@ public final class StremioClient {
                 STREAM_CONNECT_TIMEOUT_MS,
                 STREAM_READ_TIMEOUT_MS
             );
+            // Some hosts refuse clients they do not recognise
+            if (res.error != null && res.error.contains("HTTP 403")) {
+                res = getJson(url_, STREAM_CONNECT_TIMEOUT_MS, STREAM_READ_TIMEOUT_MS,
+                    YouTubeStyledPlayerActivity.BROWSER_AGENT);
+            }
             if (res.error != null || res.data == null) return Result.fail(res.error);
 
             StreamBatch batch = new StreamBatch();
@@ -477,7 +488,19 @@ public final class StremioClient {
                 JSONObject obj = streams.optJSONObject(i);
                 if (obj == null) continue;
                 String url = obj.optString("url", "").trim();
-                if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                if (!isWebLink(url)) {
+                    String page = obj.optString("externalUrl", "").trim();
+                    String ytId = obj.optString("ytId", "").trim();
+                    if (!isWebLink(page) && ytId.matches("[A-Za-z0-9_-]{6,20}")) {
+                        page = "https://www.youtube.com/watch?v=" + ytId;
+                    }
+                    if (isWebLink(page)) {
+                        String name = (obj.optString("name", "") + " " + obj.optString("title",
+                            obj.optString("description", ""))).replace("\n", " · ").trim();
+                        batch.externalStreams.add(new StreamCandidate(addonName,
+                            name.isEmpty() ? "Web link" : name, page, detectQuality(name), "", 0L, ""));
+                        continue;
+                    }
                     // Debrid addons may send infoHash with a playable link, so only link-less ones are torrents
                     if (!obj.optString("infoHash", "").trim().isEmpty() || url.startsWith("magnet:")) {
                         batch.skippedTorrents++;
@@ -512,7 +535,7 @@ public final class StremioClient {
                     detectLanguages(combinedMeta)
                 ));
             }
-            if (!batch.httpStreams.isEmpty()) STREAM_CACHE.put(url_, new StreamEntry(batch));
+            if (!batch.httpStreams.isEmpty() || !batch.externalStreams.isEmpty()) STREAM_CACHE.put(url_, new StreamEntry(batch));
             return Result.ok(batch);
         } catch (Throwable t) {
             return Result.fail("Stream lookup failed.");
@@ -527,7 +550,8 @@ public final class StremioClient {
         long startedMs = System.currentTimeMillis();
         Result<StreamBatch> first = fetchHttpStreams(baseUrl, addonName, type, videoId);
         boolean answered = first.data != null
-            && (!first.data.httpStreams.isEmpty() || first.data.skippedNonHttp > 0);
+            && (!first.data.httpStreams.isEmpty() || !first.data.externalStreams.isEmpty()
+                    || first.data.skippedNonHttp > 0);
         // Only retry empty 200 responses (cold scrapers) or transient network/5xx failures
         // A slow first answer leaves no room for a second one inside the caller's time limit
         if (answered || isNonRetryableStreamError(first.error)
@@ -551,6 +575,29 @@ public final class StremioClient {
             || lower.contains("too many redirects")
             || lower.contains("exceeded ")
             || lower.contains("http 4");
+    }
+
+    private static boolean isWebLink(String url) {
+        return url.regionMatches(true, 0, "https://", 0, 8) || url.regionMatches(true, 0, "http://", 0, 7);
+    }
+
+    private static final java.util.regex.Pattern EPISODE_ID = java.util.regex.Pattern.compile(":(\\d+):(\\d+)$");
+    private static final java.util.regex.Pattern EPISODE_LABEL = java.util.regex.Pattern.compile("^S(\\d+)E(\\d+)");
+
+    /**
+     * The same title or episode under its IMDb id, for addons that don't accept the catalog's id.
+     * The season and episode come from the id, or else from a label such as "S1E2 · Title".
+     */
+    public static String imdbVideoId(String imdbId, String type, String videoId, String episodeLabel) {
+        if (imdbId == null || !imdbId.startsWith("tt") || videoId == null || videoId.startsWith("tt")) return null;
+        if (!"series".equals(type)) return imdbId;
+        java.util.regex.Matcher m = EPISODE_ID.matcher(videoId);
+        if (!m.find()) {
+            if (episodeLabel == null) return null;
+            m = EPISODE_LABEL.matcher(episodeLabel);
+            if (!m.find()) return null;
+        }
+        return imdbId + ":" + m.group(1) + ":" + m.group(2);
     }
 
     public Result<List<SubtitleCandidate>> fetchSubtitles(String baseUrl, String addonName, String type, String videoId) {
@@ -779,6 +826,10 @@ public final class StremioClient {
     }
 
     private Result<JSONObject> getJson(String targetUrl, int connectTimeoutMs, int readTimeoutMs) {
+        return getJson(targetUrl, connectTimeoutMs, readTimeoutMs, "TubeStream-Stremio/1.0");
+    }
+
+    private Result<JSONObject> getJson(String targetUrl, int connectTimeoutMs, int readTimeoutMs, String userAgent) {
         String current = targetUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             if (!current.startsWith("https://") && !current.startsWith("http://")) {
@@ -799,7 +850,7 @@ public final class StremioClient {
                 conn.setReadTimeout(readTimeoutMs);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("User-Agent", "TubeStream-Stremio/1.0");
+                conn.setRequestProperty("User-Agent", userAgent);
 
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
