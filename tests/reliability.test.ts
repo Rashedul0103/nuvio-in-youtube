@@ -114,6 +114,13 @@ test('Android sources snapshot matches morphe-patch Java files byte-for-byte', (
     const snapContent = ANDROID_SOURCES_SNAPSHOT[name as keyof typeof ANDROID_SOURCES_SNAPSHOT];
     assert.equal(snapContent, diskContent, `${name} snapshot drifted from morphe-patch source`);
   }
+  const generated = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  for (const name of diskFiles) {
+    assert.ok(
+      generated.some((f) => f.path.endsWith(`/extension/stremio/${name}`)),
+      `${name} is missing from generated Morphe repository export`
+    );
+  }
 });
 
 
