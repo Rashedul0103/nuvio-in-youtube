@@ -470,6 +470,26 @@ public final class StremioClient {
         }
     }
 
+    /**
+     * Asks a second time when an addon fails or answers with nothing: scraper addons often do
+     * on the first, cold request and answer properly moments later.
+     */
+    public Result<StreamBatch> fetchHttpStreamsWithRetry(String baseUrl, String addonName, String type, String videoId) {
+        Result<StreamBatch> first = fetchHttpStreams(baseUrl, addonName, type, videoId);
+        boolean answered = first.data != null
+            && (!first.data.httpStreams.isEmpty() || first.data.skippedNonHttp > 0);
+        // A timeout has already waited long enough
+        if (answered || (first.error != null && first.error.contains("timed out"))) return first;
+        try {
+            Thread.sleep(2000L);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return first;
+        }
+        Result<StreamBatch> second = fetchHttpStreams(baseUrl, addonName, type, videoId);
+        return second.data != null ? second : first;
+    }
+
     public Result<List<SubtitleCandidate>> fetchSubtitles(String baseUrl, String addonName, String type, String videoId) {
         try {
             String encodedType = encodeSegment(type);

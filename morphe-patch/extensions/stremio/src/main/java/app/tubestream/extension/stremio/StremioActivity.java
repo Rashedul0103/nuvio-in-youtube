@@ -5406,6 +5406,7 @@ public final class StremioActivity extends Activity {
         Button watchMarkBtn;
         TextView sourcesEpTag;
         TextView sourcesStatusTv;
+        final java.util.Map<String, String> addonReport = new java.util.LinkedHashMap<>();
         HorizontalScrollView filterChipScroll;
         LinearLayout filterChipRow;
         LinearLayout sourcesListWrap;
@@ -6722,6 +6723,7 @@ public final class StremioActivity extends Activity {
         st.activeStreamFilter = "All";
         st.streams.clear();
         st.streamErrors.clear();
+        st.addonReport.clear();
         renderDetailsSources(st);
 
         safeStreamExec(() -> {
@@ -6746,6 +6748,7 @@ public final class StremioActivity extends Activity {
             main.post(() -> {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen || activeDetails != st) return;
                 st.streamAddonsTotal = streamAddons.size();
+                for (LoadedAddon addon : streamAddons) st.addonReport.put(addon.name, "waiting…");
                 renderDetailsSources(st);
             });
 
@@ -6762,19 +6765,7 @@ public final class StremioActivity extends Activity {
                         ? videoId : imdbVideo;
                     Future<AddonStreamResult> f = ecs.submit(() -> {
                         StremioClient.Result<StremioClient.StreamBatch> res =
-                            client.fetchHttpStreams(aUrl, aName, st.type, askId);
-                        // One automatic quick retry on cold timeout / unreachable socket error
-                        if (res != null && res.error != null && !Thread.currentThread().isInterrupted()
-                            && gen == detailsGeneration && streamGen == st.streamRequestGen
-                            && isTransientStreamError(res.error)) {
-                            try { Thread.sleep(350L); } catch (InterruptedException ie) {
-                                Thread.currentThread().interrupt();
-                                return new AddonStreamResult(aName, res);
-                            }
-                            if (gen == detailsGeneration && streamGen == st.streamRequestGen) {
-                                res = client.fetchHttpStreams(aUrl, aName, st.type, askId);
-                            }
-                        }
+                            client.fetchHttpStreamsWithRetry(aUrl, aName, st.type, askId);
                         if (takesImdb && !imdbVideo.equals(askId) && res != null && res.data != null
                                 && res.data.httpStreams.isEmpty() && streamGen == st.streamRequestGen) {
                             StremioClient.Result<StremioClient.StreamBatch> again =
@@ -6824,6 +6815,15 @@ public final class StremioActivity extends Activity {
                     AddonStreamResult wrapped = done.get();
                     String addonName = wrapped != null ? wrapped.addonName : "Addon";
                     StremioClient.Result<StremioClient.StreamBatch> res = wrapped != null ? wrapped.result : null;
+                    if (res != null) {
+                        final String outcome = res.error != null ? res.error
+                            : res.data == null || res.data.httpStreams.isEmpty() ? "no direct streams"
+                            : String.valueOf(res.data.httpStreams.size());
+                        main.post(() -> {
+                            if (gen != detailsGeneration || streamGen != st.streamRequestGen) return;
+                            st.addonReport.put(addonName, outcome);
+                        });
+                    }
                     if (res != null && res.error != null) {
                         errs.add(addonName + ": " + res.error);
                     } else if (res != null && res.data != null) {
@@ -6878,6 +6878,9 @@ public final class StremioActivity extends Activity {
                 if (gen != detailsGeneration || streamGen != st.streamRequestGen || activeDetails != st) return;
                 st.streamErrors.clear();
                 st.streamErrors.addAll(finalErrs);
+                for (java.util.Map.Entry<String, String> e : st.addonReport.entrySet()) {
+                    if ("waiting…".equals(e.getValue())) e.setValue("no reply in time");
+                }
                 st.streamsLoading = false;
                 renderDetailsSources(st);
                 finishPullToRefresh();
@@ -7052,6 +7055,22 @@ public final class StremioActivity extends Activity {
             noMatch.setPadding(0, dp(8), 0, dp(10));
             st.sourcesListWrap.addView(noMatch);
         } else {
+            if (st.addonReport.size() > 1) {
+                StringBuilder report = new StringBuilder();
+                for (java.util.Map.Entry<String, String> e : st.addonReport.entrySet()) {
+                    if (report.length() > 0) report.append('\n');
+                    report.append(e.getKey()).append(": ").append(e.getValue());
+                }
+                TextView reportTv = label(report.toString(), 11, false, textSecondary);
+                reportTv.setPadding(dp(4), dp(8), dp(4), dp(4));
+                st.sourcesListWrap.addView(reportTv);
+                Button again = outlineButton("Reload sources");
+                again.setOnClickListener(v -> startDetailsStreamLoad(st, detailsGeneration));
+                LinearLayout.LayoutParams againLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+                againLp.setMargins(0, dp(4), 0, dp(6));
+                st.sourcesListWrap.addView(again, againLp);
+            }
             TextView hint = label("Tap to play · Long-press to download or copy link", 11, false, textSecondary);
             hint.setGravity(Gravity.CENTER);
             hint.setPadding(0, dp(2), 0, dp(8));

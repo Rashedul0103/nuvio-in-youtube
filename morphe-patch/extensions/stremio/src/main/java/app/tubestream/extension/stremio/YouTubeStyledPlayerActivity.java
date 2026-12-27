@@ -2406,7 +2406,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                         return Collections.<StremioClient.StreamCandidate>emptyList();
                     }
                     StremioClient.Result<StremioClient.StreamBatch> res =
-                        client.fetchHttpStreams(url, mRes.data.optString("name", "Addon"), type, id);
+                        client.fetchHttpStreamsWithRetry(url, mRes.data.optString("name", "Addon"), type, id);
                     return res.data != null ? res.data.httpStreams
                         : Collections.<StremioClient.StreamCandidate>emptyList();
                 }));
