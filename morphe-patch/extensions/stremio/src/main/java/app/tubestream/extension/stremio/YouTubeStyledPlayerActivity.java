@@ -386,6 +386,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
             finish();
             return;
         }
+        HostUiBridge.setActiveSession(videoId, streamUrl, null);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -1320,6 +1321,8 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         subAction.addView(dockSubDot, dotLp);
         dock.addView(subAction, dockItemLp());
 
+        dock.addView(createDockAction(makeQualityDrawable(Color.WHITE), "Quality", v -> openQualityMenu(null)), dockItemLp());
+
         if (episodeIds != null && episodeIds.length > 0) {
             dock.addView(createDockAction(makeEpisodesDrawable(Color.WHITE), "Episodes", v -> openEpisodesMenu()), dockItemLp());
         }
@@ -1339,7 +1342,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
         item.setMinimumHeight(dp(44));
-        item.setPadding(dp(6), dp(5), dp(6), dp(4));
+        item.setPadding(dp(4), dp(5), dp(4), dp(4));
         HostUiBridge.applyBoundedRipple(item);
         item.setOnClickListener(listener);
 
@@ -1957,6 +1960,20 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         });
     }
 
+    private Drawable makeQualityDrawable(final int color) {
+        return makeLucideDrawable(color, (canvas, stroke, fill) -> {
+            canvas.drawLine(3f, 6f, 10f, 6f, stroke);
+            canvas.drawLine(14f, 6f, 21f, 6f, stroke);
+            canvas.drawCircle(12f, 6f, 2f, stroke);
+            canvas.drawLine(3f, 12f, 7f, 12f, stroke);
+            canvas.drawLine(11f, 12f, 21f, 12f, stroke);
+            canvas.drawCircle(9f, 12f, 2f, stroke);
+            canvas.drawLine(3f, 18f, 14f, 18f, stroke);
+            canvas.drawLine(18f, 18f, 21f, 18f, stroke);
+            canvas.drawCircle(16f, 18f, 2f, stroke);
+        });
+    }
+
     private Drawable makeEpisodesDrawable(final int color) {
         return makeLucideDrawable(color, (canvas, stroke, fill) -> {
             canvas.drawLine(3f, 6f, 16f, 6f, stroke);
@@ -2241,7 +2258,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
 
     private void openSettingsMenu() {
         List<Choice> menu = new ArrayList<>();
-        menu.add(new Choice("Video quality", null, "›", false, false, this::openQualityMenu));
+        menu.add(new Choice("Video quality", null, "›", false, false, () -> openQualityMenu(this::openSettingsMenu)));
         menu.add(new Choice("Playback speed", null, formatSpeed(speed), false, false, this::openSpeedMenu));
         menu.add(new Choice("Aspect ratio", null, ASPECT_NAMES[aspectMode], false, false, this::openAspectMenu));
         menu.add(new Choice("Open in external player", "VLC, MX Player, mpv", "↗", false, true, this::openInExternalPlayer));
@@ -2269,7 +2286,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         openDrawer("Playback speed", menu, this::openSettingsMenu);
     }
 
-    private void openQualityMenu() {
+    private void openQualityMenu(Runnable back) {
         if (player == null) return;
         List<Choice> menu = new ArrayList<>();
         boolean overridden = false;
@@ -2293,7 +2310,7 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         }
         menu.add(0, new Choice("Auto", "Adaptive quality", null, !overridden, true, () -> player.setTrackSelectionParameters(
             player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).build())));
-        openDrawer("Video quality", menu, this::openSettingsMenu);
+        openDrawer("Video quality", menu, back);
     }
 
     private void openAudioMenu() {
@@ -2378,11 +2395,13 @@ public final class YouTubeStyledPlayerActivity extends Activity {
                     subtitleText.setVisibility(View.GONE);
                 }
                 setCaptionsActive(false);
+                fallback.reset();
                 lastPosSec = -1L;
                 lastDurSec = -2L;
                 lastSeekProgress = -1;
                 lastBufferedProgress = -1;
                 useStream(closestStream(result));
+                HostUiBridge.setActiveSession(videoId, streamUrl, null);
                 long resumeMs = savedPositionMs();
                 loadMediaItem(streamUrl, null, resumeMs);
                 offerStartOver(resumeMs);
@@ -2428,10 +2447,11 @@ public final class YouTubeStyledPlayerActivity extends Activity {
     }
 
     private static int qualityRank(String q) {
-        if ("4K".equals(q)) return 4;
-        if ("1080p".equals(q)) return 3;
-        if ("720p".equals(q)) return 2;
-        if ("480p".equals(q)) return 1;
+        if ("4K".equals(q)) return 5;
+        if ("1080p".equals(q)) return 4;
+        if ("720p".equals(q)) return 3;
+        if ("576p".equals(q) || "480p".equals(q)) return 2;
+        if ("360p".equals(q)) return 1;
         return 0;
     }
 
@@ -3216,6 +3236,10 @@ public final class YouTubeStyledPlayerActivity extends Activity {
         skipExecutor.shutdownNow();
         executor.shutdownNow();
         if (loudness != null) { loudness.release(); loudness = null; }
+        if (current != null && current.get() == this) {
+            HostUiBridge.clearActiveSession();
+            current = null;
+        }
         if (player != null) { player.release(); player = null; }
     }
 }

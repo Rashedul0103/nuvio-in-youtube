@@ -519,7 +519,7 @@ public final class LibraryStore {
         prefs.edit().putString("pref_instant_play_scope", safe).apply();
     }
     /** Canonical quality keys for Applicable qualities multi-select. */
-    private static final String[] VALID_QUALITY_KEYS = {"4k", "1080p", "720p", "480p", "unknown"};
+    private static final String[] VALID_QUALITY_KEYS = {"4k", "1080p", "720p", "480p", "auto", "unknown"};
 
     private static String normalizeQualityKey(String raw) {
         if (raw == null) return "";
@@ -528,6 +528,7 @@ public final class LibraryStore {
         if ("1080p".equals(q) || "fhd".equals(q)) return "1080p";
         if ("720p".equals(q) || "hd".equals(q)) return "720p";
         if ("480p".equals(q) || "sd".equals(q)) return "480p";
+        if ("auto".equals(q) || "adaptive".equals(q)) return "auto";
         if ("unknown".equals(q)) return "unknown";
         return "";
     }

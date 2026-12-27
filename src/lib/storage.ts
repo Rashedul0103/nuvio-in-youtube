@@ -1,11 +1,52 @@
 import type {
   CollectionFolder,
   InstalledAddon,
+  InstantPlayQualityKey,
   LibraryEntry,
   NuvioLayoutPrefs,
   PatchConfig,
   WatchProgressEntry,
 } from '../types/stremio';
+
+export const INSTANT_PLAY_QUALITY_OPTIONS: ReadonlyArray<{
+  id: InstantPlayQualityKey;
+  label: string;
+}> = [
+  { id: '4k', label: '4K' },
+  { id: '1080p', label: '1080p' },
+  { id: '720p', label: '720p' },
+  { id: '480p', label: '480p/SD' },
+  { id: 'auto', label: 'Auto' },
+  { id: 'unknown', label: 'Unknown' },
+];
+
+export function getInstantPlayQualityLabel(q: InstantPlayQualityKey): string {
+  if (q === '4k') return '4K';
+  if (q === '480p') return '480p/SD';
+  if (q === 'auto') return 'Auto';
+  if (q === 'unknown') return 'Unknown';
+  return q;
+}
+
+export function instantPlayQualityBucket(quality?: string): InstantPlayQualityKey {
+  const q = (quality || '').trim().toLowerCase();
+  if (q.includes('4k') || q.includes('2160') || q.includes('uhd')) return '4k';
+  if (q.includes('1080') || q.includes('fhd')) return '1080p';
+  if (q.includes('720')) return '720p';
+  if (q.includes('480') || q.includes('sd') || q.includes('360') || q.includes('576')) return '480p';
+  if (q.includes('auto') || q.includes('adaptive')) return 'auto';
+  return 'unknown';
+}
+
+export function instantPlayQualityPriority(
+  quality: string | undefined,
+  allowedQuals: InstantPlayQualityKey[]
+): number {
+  if (allowedQuals.length === 0) return 0;
+  const bucket = instantPlayQualityBucket(quality);
+  const idx = allowedQuals.indexOf(bucket);
+  return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
+}
 
 const KEYS = {
   addons: 'tubestream_stremio_addons_v1',
@@ -250,13 +291,13 @@ export function sanitizeNuvioLayout(
         ? saved.instantPlayMinQuality
         : base.instantPlayMinQuality,
     instantPlayQualities: (() => {
-      const valid = new Set<string>(['4k', '1080p', '720p', '480p', 'unknown']);
+      const valid = new Set<string>(INSTANT_PLAY_QUALITY_OPTIONS.map((o) => o.id));
       if (Array.isArray(saved.instantPlayQualities)) {
-        const out: Array<'4k' | '1080p' | '720p' | '480p' | 'unknown'> = [];
+        const out: InstantPlayQualityKey[] = [];
         for (const item of saved.instantPlayQualities) {
           const q = String(item ?? '').trim().toLowerCase();
-          if (valid.has(q) && !out.includes(q as '4k' | '1080p' | '720p' | '480p' | 'unknown')) {
-            out.push(q as '4k' | '1080p' | '720p' | '480p' | 'unknown');
+          if (valid.has(q) && !out.includes(q as InstantPlayQualityKey)) {
+            out.push(q as InstantPlayQualityKey);
           }
         }
         return out;

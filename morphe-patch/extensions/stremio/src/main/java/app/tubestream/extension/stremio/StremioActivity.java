@@ -3606,10 +3606,11 @@ public final class StremioActivity extends Activity {
 
         instantCard.addView(label("Applicable qualities", 13, true, textPrimary));
         instantCard.addView(spacer(6));
-        LinearLayout qualRow = new LinearLayout(this);
-        qualRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout qualWrap = new LinearLayout(this);
+        qualWrap.setOrientation(LinearLayout.VERTICAL);
         String[][] qualOpts = {
-            {"4k", "4K"}, {"1080p", "1080p"}, {"720p", "720p"}, {"480p", "480p/SD"}, {"unknown", "Unknown"}
+            {"4k", "4K"}, {"1080p", "1080p"}, {"720p", "720p"},
+            {"480p", "480p/SD"}, {"auto", "Auto"}, {"unknown", "Unknown"}
         };
         final List<String> selectedQuals = new ArrayList<>(libraryStore.getInstantPlayQualities());
         final List<Button> qualBtns = new ArrayList<>();
@@ -3697,16 +3698,27 @@ public final class StremioActivity extends Activity {
                 qualPriorityWrap.addView(row, rLp);
             }
         };
+        LinearLayout curQualRow = null;
         for (int i = 0; i < qualOpts.length; i++) {
+            int col = i % 3;
+            if (col == 0) {
+                curQualRow = new LinearLayout(this);
+                curQualRow.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                if (i > 0) rowLp.setMargins(0, dp(4), 0, 0);
+                qualWrap.addView(curQualRow, rowLp);
+            }
             final String qKey = qualOpts[i][0];
             final String qLabel = qualOpts[i][1];
             Button qb = new Button(this);
             qb.setText(qLabel);
             qb.setAllCaps(false);
-            qb.setTextSize(10f);
+            qb.setTextSize(10.5f);
             qb.setTypeface(null, Typeface.BOLD);
             qb.setSingleLine(true);
-            qb.setPadding(dp(2), 0, dp(2), 0);
+            qb.setPadding(dp(4), 0, dp(4), 0);
             qb.setMinimumWidth(0);
             qb.setMinWidth(0);
             qb.setStateListAnimator(null);
@@ -3718,10 +3730,10 @@ public final class StremioActivity extends Activity {
             });
             qualBtns.add(qb);
             LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            qlp.setMargins(0, 0, i == qualOpts.length - 1 ? 0 : dp(4), 0);
-            qualRow.addView(qb, qlp);
+            qlp.setMargins(0, 0, col == 2 ? 0 : dp(4), 0);
+            curQualRow.addView(qb, qlp);
         }
-        instantCard.addView(qualRow);
+        instantCard.addView(qualWrap);
         instantCard.addView(qualHint);
         instantCard.addView(qualPriorityWrap);
         renderQualUI[0].run();
@@ -4133,6 +4145,7 @@ public final class StremioActivity extends Activity {
     private static String instantPlayQualityLabel(String qKey) {
         if ("4k".equals(qKey)) return "4K";
         if ("480p".equals(qKey)) return "480p/SD";
+        if ("auto".equals(qKey)) return "Auto";
         if ("unknown".equals(qKey)) return "Unknown";
         return qKey != null ? qKey : "";
     }
@@ -5544,6 +5557,7 @@ public final class StremioActivity extends Activity {
         if (lower.contains("1080") || lower.contains("fhd")) return "1080p";
         if (lower.contains("720")) return "720p";
         if (lower.contains("480") || lower.contains("sd") || lower.contains("360") || lower.contains("576")) return "480p";
+        if (lower.contains("auto") || lower.contains("adaptive")) return "auto";
         return "unknown";
     }
 

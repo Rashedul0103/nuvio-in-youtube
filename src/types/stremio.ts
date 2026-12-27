@@ -175,7 +175,7 @@ export type LibrarySortOrder = 'recent' | 'title' | 'year';
 
 export type InstantPlayScope = 'continue' | 'movies' | 'all';
 export type InstantPlayMinQuality = 'any' | '720p' | '1080p' | '4k';
-export type InstantPlayQualityKey = '4k' | '1080p' | '720p' | '480p' | 'unknown';
+export type InstantPlayQualityKey = '4k' | '1080p' | '720p' | '480p' | 'auto' | 'unknown';
 export type InstantPlayMaxSizeGb = number;
 export type FolderViewMode = 'auto' | 'tabs' | 'rows';
 export type BufferMode = 0 | 1 | 2;

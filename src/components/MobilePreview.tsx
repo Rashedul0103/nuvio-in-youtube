@@ -51,6 +51,10 @@ import {
 } from '../lib/stremioClient';
 import {
   DEFAULT_NUVIO_LAYOUT,
+  getInstantPlayQualityLabel,
+  INSTANT_PLAY_QUALITY_OPTIONS,
+  instantPlayQualityBucket,
+  instantPlayQualityPriority,
   loadNuvioLayout,
   loadRecentSearches,
   sanitizeNuvioLayout,
@@ -279,13 +283,6 @@ const INSTANT_PLAY_LANG_OPTIONS: ReadonlyArray<{ code: string; label: string }> 
 function getInstantPlayLangLabel(code: string): string {
   const lower = code.trim().toLowerCase();
   return INSTANT_PLAY_LANG_OPTIONS.find((o) => o.code === lower)?.label ?? lower.toUpperCase();
-}
-
-function getInstantPlayQualityLabel(q: InstantPlayQualityKey): string {
-  if (q === '4k') return '4K';
-  if (q === '480p') return '480p/SD';
-  if (q === 'unknown') return 'Unknown';
-  return q;
 }
 
 function getThemeDisplayName(mode?: NuvioLayoutPrefs['themeMode']): string {
@@ -1082,23 +1079,6 @@ export function MobilePreview({
     return 0;
   };
 
-  const INSTANT_PLAY_QUALITY_OPTIONS: ReadonlyArray<{ id: InstantPlayQualityKey; label: string }> = [
-    { id: '4k', label: '4K' },
-    { id: '1080p', label: '1080p' },
-    { id: '720p', label: '720p' },
-    { id: '480p', label: '480p/SD' },
-    { id: 'unknown', label: 'Unknown' },
-  ];
-
-  const instantPlayQualityBucket = (quality?: string): InstantPlayQualityKey => {
-    const q = (quality || '').trim().toLowerCase();
-    if (q.includes('4k') || q.includes('2160') || q.includes('uhd')) return '4k';
-    if (q.includes('1080') || q.includes('fhd')) return '1080p';
-    if (q.includes('720')) return '720p';
-    if (q.includes('480') || q.includes('sd') || q.includes('360') || q.includes('576')) return '480p';
-    return 'unknown';
-  };
-
   const formatMaxSizeGb = (gb: number) => {
     if (!Number.isFinite(gb) || gb <= 0) return 'Any';
     return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 100) / 100);
@@ -1126,13 +1106,6 @@ export function MobilePreview({
     if (prefList.length === 0) return 0;
     const target = addonName.trim().toLowerCase();
     const idx = prefList.findIndex((p) => p.trim().toLowerCase() === target);
-    return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
-  };
-
-  const instantPlayQualityPriority = (quality: string | undefined, allowedQuals: InstantPlayQualityKey[]) => {
-    if (allowedQuals.length === 0) return 0;
-    const bucket = instantPlayQualityBucket(quality);
-    const idx = allowedQuals.indexOf(bucket);
     return idx >= 0 ? idx : Number.MAX_SAFE_INTEGER;
   };
 
@@ -4297,7 +4270,7 @@ export function MobilePreview({
                             <>
                               <div className="space-y-1.5">
                                 <p className="text-[13px] font-bold">Applicable qualities</p>
-                                <div className="flex gap-1">
+                                <div className="grid grid-cols-3 gap-1.5">
                                   {INSTANT_PLAY_QUALITY_OPTIONS.map((opt) => {
                                     const active = selectedQuals.includes(opt.id);
                                     return (
@@ -4311,7 +4284,7 @@ export function MobilePreview({
                                             : [...selectedQuals, opt.id];
                                           setLayoutPrefs((p) => ({ ...p, instantPlayQualities: next }));
                                         }}
-                                        className={`flex-1 h-8 rounded-[8px] text-[10px] font-semibold transition-colors px-0.5 whitespace-nowrap ${
+                                        className={`h-8 rounded-[8px] text-[10.5px] font-semibold transition-colors px-1 whitespace-nowrap ${
                                           active
                                             ? 'bg-[var(--yt-accent)] text-white'
                                             : 'bg-[var(--yt-bg)] text-[var(--yt-text)] border border-[var(--yt-border)] hover:bg-[var(--yt-surface-2)]'

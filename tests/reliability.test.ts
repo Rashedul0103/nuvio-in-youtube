@@ -16,6 +16,9 @@ import {
 import {
   DEFAULT_NUVIO_LAYOUT,
   DEFAULT_PATCH_CONFIG,
+  getInstantPlayQualityLabel,
+  instantPlayQualityBucket,
+  instantPlayQualityPriority,
   loadNuvioLayout,
   sanitizeNuvioLayout,
   saveNuvioLayout,
@@ -285,6 +288,55 @@ test('sanitizeNuvioLayout clamps invalid values and preserves valid priority ord
   assert.equal(cleaned.instantPlayMaxSizeGb, 200);
   assert.deepEqual(cleaned.instantPlayQualities, ['1080p', '720p']);
   assert.deepEqual(cleaned.instantPlayLanguages, ['en', 'bn']);
+});
+
+test('Instant Play supports auto quality bucket, priority order, and Android parity', () => {
+  assert.equal(getInstantPlayQualityLabel('auto'), 'Auto');
+  assert.equal(instantPlayQualityBucket('Auto'), 'auto');
+  assert.equal(instantPlayQualityBucket('adaptive HLS'), 'auto');
+  assert.equal(instantPlayQualityBucket('Unknown'), 'unknown');
+  assert.equal(instantPlayQualityBucket(''), 'unknown');
+  assert.equal(instantPlayQualityBucket('2160p UHD'), '4k');
+  assert.equal(instantPlayQualityBucket('1080p'), '1080p');
+  assert.equal(instantPlayQualityBucket('720p'), '720p');
+  assert.equal(instantPlayQualityBucket('576p'), '480p');
+  assert.equal(instantPlayQualityBucket('360p'), '480p');
+
+  assert.equal(instantPlayQualityPriority('Auto', ['1080p', 'auto', '720p']), 1);
+  assert.equal(instantPlayQualityPriority('720p', ['1080p', 'auto', '720p']), 2);
+  assert.equal(instantPlayQualityPriority('Unknown', ['1080p', 'auto', '720p']), Number.MAX_SAFE_INTEGER);
+
+  const sanitized = sanitizeNuvioLayout(
+    { instantPlayQualities: ['1080p', 'auto', 'AUTO' as 'auto', 'unknown', 'bogus' as 'auto'] },
+    DEFAULT_NUVIO_LAYOUT
+  );
+  assert.deepEqual(sanitized.instantPlayQualities, ['1080p', 'auto', 'unknown']);
+
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const store = files.find((f) => f.path.endsWith('/LibraryStore.java'));
+  const activity = files.find((f) => f.path.endsWith('/StremioActivity.java'));
+  assert.ok(store && activity);
+  assert.match(store.content, /"auto"/);
+  assert.match(store.content, /"adaptive"\.equals\(q\)/);
+  assert.match(activity.content, /\{"auto",\s*"Auto"\}/);
+  assert.match(activity.content, /if \("auto"\.equals\(qKey\)\) return "Auto";/);
+  assert.match(activity.content, /lower\.contains\("auto"\)\s*\|\|\s*lower\.contains\("adaptive"\)/);
+});
+
+test('Android player dock exposes Quality button directly', () => {
+  const files = generateMorpheRepoFiles(DEFAULT_PATCH_CONFIG);
+  const player = files.find((f) => f.path.endsWith('/YouTubeStyledPlayerActivity.java'));
+  assert.ok(player);
+  assert.match(
+    player.content,
+    /createDockAction\(makeQualityDrawable\(Color\.WHITE\), "Quality", v -> openQualityMenu\(null\)\)/
+  );
+  assert.match(
+    player.content,
+    /new Choice\("Video quality", null, "›", false, false, \(\) -> openQualityMenu\(this::openSettingsMenu\)\)/
+  );
+  assert.match(player.content, /private Drawable makeQualityDrawable\(final int color\)/);
+  assert.match(player.content, /openDrawer\("Video quality", menu, back\);/);
 });
 
 test('Android sources include Section 1 reliability and parity fixes', () => {
